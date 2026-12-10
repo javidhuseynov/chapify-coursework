@@ -67,7 +67,11 @@ class StationWindow:
         style.configure("Head.TLabel", background=SHEET, font=("Bahnschrift", 11, "bold"))
         style.configure("TButton", padding=(10, 6))
         style.configure("Accent.TButton", background=BLUE, foreground="#ffffff")
-        style.map("Accent.TButton", background=[("active", "#094f92")])
+        style.map(
+            "Accent.TButton",
+            background=[("disabled", RULE), ("active", "#094f92")],
+            foreground=[("disabled", MUTED)],
+        )
         style.configure("Job.Horizontal.TProgressbar", troughcolor=PAPER, background=BLUE, thickness=14)
         style.configure("Level.Horizontal.TProgressbar", troughcolor=PAPER, background=MUTED, thickness=10)
         style.configure("TCheckbutton", background=SHEET)
