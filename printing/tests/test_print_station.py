@@ -362,7 +362,13 @@ class PrintStationProgramTests(LiveServerTestCase):
         self.assertTrue(any(kind == "scan_finished" and not data["success"] for kind, data in events))
 
     def test_wrong_key_means_not_connected(self):
-        station, _, _ = self.station()
+        station, _, events = self.station()
         station.client.key = "prn_wrong"
         self.assertEqual(station.run_once(), 0)
         self.assertFalse(station.connected)
+        # The very first failure is reported, with the reason, exactly once.
+        problems = [data["problem"] for kind, data in events if kind == "connection"]
+        self.assertEqual(len(problems), 1)
+        self.assertIn("refused", problems[0])
+        station.heartbeat()
+        self.assertEqual(len([1 for kind, _ in events if kind == "connection"]), 1)

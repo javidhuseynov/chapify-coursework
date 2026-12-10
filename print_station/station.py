@@ -52,6 +52,8 @@ class Station:
         self.printer = None  # {"id", "name", "location", "status"} from Chapify
         self.current_job = None
         self.current_scan = None
+        self._last_problem = ""
+        self._ever_connected = False
         self.waiting_scans = []  # [{"id", "owner", "created_at"}] at this printer
         self._scan_queue = queue.Queue()  # (scan id or None, path) chosen by the operator
         self._last_heartbeat = None
@@ -112,10 +114,22 @@ class Station:
             self.heartbeat()
 
     def _set_connected(self, connected, problem):
-        if connected != self.connected:
-            self.connected = connected
-            self.emit("connection", connected=connected, problem=problem)
-            self.log("Connected to Chapify." if connected else f"Connection lost. {problem}")
+        # Report every change, and also a new reason while still not connected
+        # (the first failure at start-up would otherwise never be shown).
+        changed = connected != self.connected
+        if not changed and (connected or problem == self._last_problem):
+            return
+        was_connected_before = self._ever_connected
+        self.connected = connected
+        self._last_problem = "" if connected else problem
+        self._ever_connected = self._ever_connected or connected
+        self.emit("connection", connected=connected, problem=problem)
+        if connected:
+            self.log("Connected to Chapify.")
+        elif was_connected_before and changed:
+            self.log(f"Connection lost. {problem}")
+        else:
+            self.log(f"Cannot connect to Chapify. {problem}")
 
     # --- jobs -------------------------------------------------------------------
 

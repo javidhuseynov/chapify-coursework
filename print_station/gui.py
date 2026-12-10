@@ -265,6 +265,8 @@ class StationWindow:
                 self.connection.configure(text="● Connected to Chapify", fg=OK)
             else:
                 self.connection.configure(text="● Not connected", fg=BAD)
+                if data.get("problem"):
+                    self.location.configure(text=f"{self.station.client.server.rstrip('/')}  ·  {data['problem']}")
         elif kind == "heartbeat":
             printer = data["printer"]
             self.title.configure(text=printer["name"])
