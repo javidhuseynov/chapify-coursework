@@ -22,6 +22,13 @@
 </fieldset>
 
 <div data-print-options>
+  <div class="field{% if form.printer.errors %} has-error{% endif %}">
+    <label for="{{ form.printer.id_for_label }}">{{ form.printer.label }}</label>
+    {{ form.printer }}
+    <span class="help">{{ form.printer.help_text }} Public printers are open to everyone; your organisation's printers are listed if you have <a href="{% url 'account' %}">joined it</a>.</span>
+    {{ form.printer.errors }}
+  </div>
+
   <div class="field{% if form.copies.errors %} has-error{% endif %}">
     <label for="{{ form.copies.id_for_label }}">Copies</label>
     {{ form.copies }}

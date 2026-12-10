@@ -1,9 +1,13 @@
 """Fill an (empty or existing) database with demonstration data.
 
-Creates one administrator, two students, two printers and print requests in
-every important state, using the same service functions as the real
-application (including signed gateway notifications), so the audit log and
-the data are realistic.
+Creates organisations in the Baltic states (universities and a company), 16
+printers in Lithuania, Latvia and Estonia (public ones in shopping centres,
+shops and stations, and organisation printers), one administrator, three
+customers and print requests in every important state, using the same
+service functions as the real application (including signed gateway
+notifications), so the audit log and the data are realistic.
+
+All printers are simulated: the names and places are demonstration data.
 
     python manage.py seed_demo
     python manage.py seed_demo --password MyDemoPass123
@@ -15,12 +19,74 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management.base import BaseCommand, CommandError
+from django.utils import timezone
+
 from printing import services
-from printing.models import Printer, Profile, ScanRequest
+from printing.models import Organization, OrganizationDomain, Printer, Profile, ScanRequest
 from printing.sample_pdf import numbered_pdf
 from printing.validators import inspect_uploaded_document
 
-DEMO_USERNAMES = ("demo_admin", "demo_student", "demo_student2")
+DEMO_USERNAMES = ("demo_admin", "demo_student", "demo_student2", "demo_worker")
+
+# name, kind, country, city, email domains
+ORGANIZATIONS = [
+    ("Vilnius University", Organization.KIND_UNIVERSITY, "LT", "Vilnius", ["vu.lt", "stud.vu.lt"]),
+    ("Kaunas University of Technology", Organization.KIND_UNIVERSITY, "LT", "Kaunas", ["ktu.lt", "ktu.edu"]),
+    ("University of Latvia", Organization.KIND_UNIVERSITY, "LV", "Riga", ["lu.lv"]),
+    ("Riga Technical University", Organization.KIND_UNIVERSITY, "LV", "Riga", ["rtu.lv"]),
+    ("University of Tartu", Organization.KIND_UNIVERSITY, "EE", "Tartu", ["ut.ee"]),
+    ("Tallinn University of Technology", Organization.KIND_UNIVERSITY, "EE", "Tallinn", ["taltech.ee"]),
+    # A fictional company: its employees are organisational customers too.
+    ("Northbalt Logistics (demo company)", Organization.KIND_COMPANY, "EE", "Tallinn", ["northbalt.example"]),
+]
+
+# name, venue and address, country, city, organisation (None = public), status
+PRINTERS = [
+    ("Library Printer 1", "VU Kaunas Faculty, library, Muitinės g. 8", "LT", "Kaunas", "Vilnius University", "AVAILABLE"),
+    ("Faculty Printer 2", "VU Faculty of Mathematics and Informatics, Didlaukio g. 47", "LT", "Vilnius", "Vilnius University", "OFFLINE"),
+    ("KTU Santaka Printer", "Santaka Valley, K. Baršausko g. 59", "LT", "Kaunas", "Kaunas University of Technology", "AVAILABLE"),
+    ("Kaunas Mall Printer", "Shopping centre, ground floor by the main entrance", "LT", "Kaunas", None, "AVAILABLE"),
+    ("Vilnius Old Town Copy Point", "Grocery store, Pylimo g.", "LT", "Vilnius", None, "AVAILABLE"),
+    ("Vilnius Station Printer", "Railway station, main hall", "LT", "Vilnius", None, "AVAILABLE"),
+    ("Klaipėda Mall Printer", "Shopping centre, 1st floor", "LT", "Klaipėda", None, "BUSY"),
+    ("LU Library Printer", "University of Latvia library, Raiņa bulvāris", "LV", "Riga", "University of Latvia", "AVAILABLE"),
+    ("RTU Ķīpsala Printer", "RTU Ķīpsala campus, Ķīpsalas iela", "LV", "Riga", "Riga Technical University", "AVAILABLE"),
+    ("Riga Mall Printer", "Shopping centre, 2nd floor", "LV", "Riga", None, "AVAILABLE"),
+    ("Daugavpils Grocery Printer", "Grocery store, Rīgas iela", "LV", "Daugavpils", None, "ERROR"),
+    ("UT Library Printer", "University of Tartu library, ground floor", "EE", "Tartu", "University of Tartu", "AVAILABLE"),
+    ("TalTech Mektory Printer", "TalTech Mektory building, Raja tn", "EE", "Tallinn", "Tallinn University of Technology", "AVAILABLE"),
+    ("Tallinn Mall Printer", "Shopping centre, ground floor", "EE", "Tallinn", None, "AVAILABLE"),
+    ("Tartu Grocery Printer", "Grocery store, Riia mnt", "EE", "Tartu", None, "AVAILABLE"),
+    ("Northbalt Office Printer", "Northbalt Logistics office, 3rd floor", "EE", "Tallinn", "Northbalt Logistics (demo company)", "AVAILABLE"),
+]
+
+
+def create_organizations_and_printers():
+    """Organisations and printers (idempotent: existing ones are updated)."""
+    organizations = {}
+    for name, kind, country, city, domains in ORGANIZATIONS:
+        organization, _ = Organization.objects.update_or_create(
+            name=name, defaults={"kind": kind, "country": country, "city": city, "is_active": True}
+        )
+        for domain in domains:
+            OrganizationDomain.objects.update_or_create(domain=domain, defaults={"organization": organization})
+        organizations[name] = organization
+
+    printers = {}
+    for name, location, country, city, owner, status in PRINTERS:
+        printer, _ = Printer.objects.update_or_create(
+            printer_name=name,
+            defaults={
+                "location": location,
+                "country": country,
+                "city": city,
+                "organization": organizations[owner] if owner else None,
+                "printer_status": status,
+            },
+        )
+        printers[name] = printer
+
+    return organizations, printers
 
 
 def make_pdf(name, pages):
@@ -43,26 +109,29 @@ class Command(BaseCommand):
 
         if User.objects.filter(username__in=DEMO_USERNAMES).exists():
             raise CommandError(
-                "Demo accounts already exist. Delete demo_admin, demo_student and demo_student2 "
-                "in the Django admin first if you want to recreate the demo data."
+                "Demo accounts already exist. Delete demo_admin, demo_student, demo_student2 and "
+                "demo_worker in the Django admin first if you want to recreate the demo data."
             )
 
         password = options["password"] or secrets.token_urlsafe(9)
 
-        admin = User.objects.create_superuser("demo_admin", "demo_admin@example.com", password)
-        student = User.objects.create_user("demo_student", "demo_student@example.com", password)
-        student2 = User.objects.create_user("demo_student2", "demo_student2@example.com", password)
-        Profile.objects.filter(user=admin).update(role=Profile.ROLE_ADMIN)
+        organizations, printers = create_organizations_and_printers()
 
-        printer, _ = Printer.objects.get_or_create(
-            printer_name="Library Printer 1",
-            defaults={"location": "Library / Study Center"},
+        # Demo addresses only; no email is sent for them (membership is set directly).
+        admin = User.objects.create_superuser("demo_admin", "demo_admin@chapify.example", password)
+        student = User.objects.create_user("demo_student", "demo_student@stud.vu.lt", password)
+        student2 = User.objects.create_user("demo_student2", "demo_customer@example.com", password)
+        worker = User.objects.create_user("demo_worker", "demo_worker@northbalt.example", password)
+        Profile.objects.filter(user=admin).update(role=Profile.ROLE_ADMIN)
+        Profile.objects.filter(user=student).update(
+            organization=organizations["Vilnius University"], organization_joined_at=timezone.now()
         )
-        Printer.objects.filter(pk=printer.pk).update(printer_status=Printer.STATUS_AVAILABLE)
-        Printer.objects.get_or_create(
-            printer_name="Faculty Printer 2",
-            defaults={"location": "Faculty building, room 101", "printer_status": Printer.STATUS_OFFLINE},
+        Profile.objects.filter(user=worker).update(
+            organization=organizations["Northbalt Logistics (demo company)"], organization_joined_at=timezone.now()
         )
+
+        printer = printers["Library Printer 1"]
+        kaunas_mall = printers["Kaunas Mall Printer"]
 
         def new_request(user, name, pages, **settings_overrides):
             uploaded = make_pdf(name, pages)
@@ -84,29 +153,34 @@ class Command(BaseCommand):
             # Demo history only: applied directly, as if the gateway had reported it.
             services.apply_payment_notification(data)
 
-        # 1. Completed: paid and printed.
-        completed = new_request(student, "lecture_notes.pdf", 12, copies=2)
+        # 1. Completed: paid and printed at the student's university printer.
+        completed = new_request(student, "lecture_notes.pdf", 12, copies=2, printer=printer)
         gateway(completed, student, "APPROVED")
         services.process_next_print_job(actor=admin)
 
-        # 2. Failed print job (can be retried from the dashboard).
-        failed = new_request(student2, "thesis_draft.pdf", 30, color_mode="COLOR")
+        # 2. Failed print job (can be retried from the dashboard): a regular
+        #    customer at a public printer in a shopping centre.
+        failed = new_request(student2, "thesis_draft.pdf", 30, color_mode="COLOR", printer=kaunas_mall)
         gateway(failed, student2, "APPROVED")
         services.process_next_print_job(force_failure=True, actor=admin)
 
-        # 3. Paid and waiting in the print queue.
-        queued = new_request(student, "exam_schedule.pdf", 2, paper_format="A3")
+        # 3. Paid and waiting: the chosen faculty printer is offline.
+        queued = new_request(
+            student, "exam_schedule.pdf", 2, paper_format="A3", printer=printers["Faculty Printer 2"]
+        )
         gateway(queued, student, "APPROVED")
 
         # 4. Payment declined (user can retry).
-        declined = new_request(student2, "poster.pdf", 1, color_mode="COLOR", paper_format="A3")
+        declined = new_request(
+            student2, "poster.pdf", 1, color_mode="COLOR", paper_format="A3", printer=printers["Riga Mall Printer"]
+        )
         gateway(declined, student2, "DECLINED")
 
         # 5. Waiting for payment, only some pages selected.
-        new_request(student, "reading_list.pdf", 5, duplex_mode="DOUBLE_SIDED", page_range="1-3")
+        new_request(student, "reading_list.pdf", 5, duplex_mode="DOUBLE_SIDED", page_range="1-3", printer=printer)
 
         # 6. Cancelled by the user.
-        cancelled = new_request(student2, "old_version.pdf", 8)
+        cancelled = new_request(student2, "old_version.pdf", 8, printer=printers["Vilnius Station Printer"])
         services.cancel_print_request(cancelled, student2)
 
         # 7. A paper document scanned at the library printer, paid as a digital copy.
@@ -123,6 +197,9 @@ class Command(BaseCommand):
         )
         gateway(digital, student, "APPROVED")
 
+        # 8. An employee of a company prints at the office printer (waiting for payment).
+        new_request(worker, "delivery_schedule.pdf", 3, printer=printers["Northbalt Office Printer"])
+
         self.stdout.write(self.style.SUCCESS("Demo data created."))
         self.stdout.write("Accounts (all with the same password):")
         for username in DEMO_USERNAMES:
@@ -131,4 +208,9 @@ class Command(BaseCommand):
         self.stdout.write(
             "Requests: completed, failed (retry on the dashboard), queued, payment declined, "
             "awaiting payment (pages 1-3 only), cancelled, scanned document paid as a digital copy."
+        )
+        self.stdout.write(
+            f"Organisations: {len(organizations)}; printers: {len(printers)} in Lithuania, Latvia and Estonia. "
+            "demo_student is a member of Vilnius University, demo_worker of Northbalt Logistics, "
+            "demo_student2 is a regular customer (public printers only)."
         )

@@ -10,6 +10,7 @@
   <div class="nav-group">
     <p class="nav-heading">Administration</p>
     <a href="{% url 'admin_users' %}" {% current 'admin_users' %}>Users</a>
+    <a href="{% url 'admin_organizations' %}" {% current 'admin_organizations' %}>Organisations</a>
     <a href="{% url 'admin_transactions' %}" {% current 'admin_transactions' %}>Payments</a>
     <a href="{% url 'admin_audit' %}" {% current 'admin_audit' %}>Audit log</a>
     <a href="{% url 'admin_report' %}" {% current 'admin_report' %}>Reports</a>

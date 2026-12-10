@@ -36,6 +36,7 @@ from .models import (
     PrintSettings,
     ScanRequest,
 )
+from .organizations import can_use_printer, printers_for, usable_printers_q, user_organization
 from .page_ranges import PageRangeError, describe_page_range, normalise_page_range
 
 
@@ -190,6 +191,9 @@ class PrintOptions:
     duplex_mode: str
     page_range: str = ""
     output: str = PrintRequest.OUTPUT_PRINT
+    # Where the printed copies come out. None: any printer the user may use
+    # (for a scan: the printer that scanned it).
+    printer: Printer | None = None
 
     @classmethod
     def from_cleaned_data(cls, data):
@@ -200,6 +204,7 @@ class PrintOptions:
             duplex_mode=data["duplex_mode"],
             page_range=data.get("page_range") or "",
             output=data.get("output") or PrintRequest.OUTPUT_PRINT,
+            printer=data.get("printer"),
         )
 
 
@@ -222,6 +227,25 @@ def check_options(document, options):
         raise WorkflowError(str(error)) from None
 
 
+def check_printer(user, document, options):
+    """The printer for the printed copies, after checking that the user may use it."""
+    if options.output == PrintRequest.OUTPUT_DIGITAL:
+        return None  # nothing is printed
+
+    printer = options.printer
+
+    if printer is None and document.is_scan:
+        scan = getattr(document, "scan_request", None)
+        printer = scan.printer if scan is not None else None
+
+    if printer is not None and not can_use_printer(user, printer):
+        raise WorkflowError(
+            f"You cannot use {printer.printer_name}: it belongs to an organisation you are not a member of."
+        )
+
+    return printer
+
+
 def describe_request(print_request):
     """One line for audit entries: output, pages, copies and price."""
     settings_ = print_request.settings
@@ -229,7 +253,8 @@ def describe_request(print_request):
     output = dict(PrintRequest.OUTPUT_CHOICES)[print_request.output].lower()
     copies = f", copies: {settings_.copies}" if print_request.prints_copies else ""
     scan = f", scan fee: {print_request.scan_fee} EUR" if print_request.scan_fee else ""
-    return f"Output: {output}. Pages: {selection}{copies}{scan}, total price: {print_request.total_price} EUR."
+    printer = f" Printer: {print_request.printer.printer_name}." if print_request.printer_id else ""
+    return f"Output: {output}. Pages: {selection}{copies}{scan}, total price: {print_request.total_price} EUR.{printer}"
 
 
 def create_print_request(user, document, options, channel="web"):
@@ -239,6 +264,7 @@ def create_print_request(user, document, options, channel="web"):
     with transaction.atomic():
         ensure_document_can_be_used(document)
         page_range, selected_pages = check_options(document, options)
+        printer = check_printer(user, document, options)
 
         print_settings = PrintSettings.objects.create(
             copies=options.copies,
@@ -253,6 +279,7 @@ def create_print_request(user, document, options, channel="web"):
             settings=print_settings,
             output=options.output,
             document_pages=selected_pages,
+            printer=printer,
             status=PrintRequest.STATUS_AWAITING_PAYMENT,
         )
         print_request.calculate_price()
@@ -277,6 +304,7 @@ def update_print_request(print_request, options, user):
             raise WorkflowError("Only requests that have not been paid can be edited.")
 
         page_range, selected_pages = check_options(print_request.document, options)
+        printer = check_printer(user, print_request.document, options)
 
         print_settings = print_request.settings
         print_settings.copies = options.copies
@@ -286,6 +314,7 @@ def update_print_request(print_request, options, user):
         print_settings.page_range = page_range
         print_request.output = options.output
         print_request.document_pages = selected_pages
+        print_request.printer = printer
 
         new_total = print_request.calculate_price()
 
@@ -296,6 +325,7 @@ def update_print_request(print_request, options, user):
         ).update(
             output=print_request.output,
             document_pages=selected_pages,
+            printer=printer,
             scan_fee=print_request.scan_fee,
             total_price=new_total,
             updated_at=timezone.now(),
@@ -564,17 +594,24 @@ def is_uuid(value):
 # ---------------------------------------------------------------------------
 
 def _queue_print_job(print_request):
-    available = Printer.objects.filter(printer_status=Printer.STATUS_AVAILABLE)
-    printer = None
+    # The printer the user chose: the job waits for it even if it is busy or
+    # offline right now (the user is going there to collect the copies).
+    if print_request.printer_id:
+        printer = print_request.printer
+    else:
+        available = Printer.objects.filter(printer_status=Printer.STATUS_AVAILABLE).filter(
+            usable_printers_q(user_organization(print_request.user))
+        )
+        printer = None
 
-    # Copies of a scanned document come out of the printer that scanned it,
-    # where the student is waiting (if that printer can print right now).
-    scan = getattr(print_request.document, "scan_request", None) if print_request.document.is_scan else None
-    if scan is not None and scan.printer_id:
-        printer = available.filter(pk=scan.printer_id).first()
+        # Copies of a scanned document come out of the printer that scanned it,
+        # where the student is waiting (if that printer can print right now).
+        scan = getattr(print_request.document, "scan_request", None) if print_request.document.is_scan else None
+        if scan is not None and scan.printer_id:
+            printer = available.filter(pk=scan.printer_id).first()
 
-    if printer is None:
-        printer = available.order_by("id").first()
+        if printer is None:
+            printer = available.order_by("id").first()
 
     job = PrintJob.objects.create(
         print_request=print_request,
@@ -594,10 +631,12 @@ def _queue_print_job(print_request):
 def _claimable_jobs(printer=None):
     """Queued jobs a printer may take, oldest first.
 
-    A printer takes jobs that are unassigned, assigned to itself, or assigned
-    to a printer that is not available. The built-in simulator (printer=None)
-    may also take jobs assigned to any available printer without a print
-    station, but never a job waiting for an available print station.
+    A job whose request names a printer (the user's choice) is taken only by
+    that printer. Other jobs may be taken by any printer their owner may use:
+    unassigned jobs, jobs assigned to this printer, or jobs assigned to a
+    printer that is not available. The built-in simulator (printer=None) may
+    also take jobs assigned to any available printer without a print station,
+    but never a job waiting for an available print station.
     """
     # Only jobs of paid requests are ever printed.
     queued = PrintJob.objects.filter(
@@ -605,17 +644,55 @@ def _claimable_jobs(printer=None):
         print_request__status=PrintRequest.STATUS_PAYMENT_CONFIRMED,
     )
     not_available = Q(printer__isnull=False) & ~Q(printer__printer_status=Printer.STATUS_AVAILABLE)
+    unchosen = Q(print_request__printer__isnull=True)
 
     if printer is not None:
-        scope = Q(printer__isnull=True) | Q(printer=printer) | not_available
+        free = unchosen & (Q(printer__isnull=True) | Q(printer=printer) | not_available)
+
+        if printer.organization_id is not None:
+            # An organisation's printer prints only for its members.
+            free &= Q(
+                print_request__user__profile__organization_id=printer.organization_id,
+                print_request__user__profile__organization__is_active=True,
+            )
+
+        scope = Q(print_request__printer=printer) | free
     else:
-        scope = (
+        scope = Q(
+            print_request__printer__station_key_hash="",
+            print_request__printer__printer_status=Printer.STATUS_AVAILABLE,
+        ) | (unchosen & (
             Q(printer__isnull=True)
             | Q(printer__station_key_hash="", printer__printer_status=Printer.STATUS_AVAILABLE)
             | not_available
-        )
+        ))
 
     return queued.filter(scope).select_related("printer", "print_request").order_by("created_at", "id")
+
+
+def _simulator_pick(candidates=25):
+    """The oldest job the built-in simulator can print, and the printer for it."""
+    for job in _claimable_jobs(None).select_related("print_request__printer", "print_request__user")[:candidates]:
+        chosen = job.print_request.printer
+
+        if chosen is not None:
+            return job, chosen
+
+        printer = job.printer
+
+        if printer is None or printer.has_station or printer.printer_status != Printer.STATUS_AVAILABLE:
+            printer = (
+                Printer.objects
+                .filter(printer_status=Printer.STATUS_AVAILABLE, station_key_hash="")
+                .filter(usable_printers_q(user_organization(job.print_request.user)))
+                .order_by("id")
+                .first()
+            )
+
+        if printer is not None:
+            return job, printer
+
+    return None, None
 
 
 def start_next_print_job(printer=None):
@@ -632,23 +709,12 @@ def start_next_print_job(printer=None):
             if printer.printer_status != Printer.STATUS_AVAILABLE:
                 return None
 
-        job = _claimable_jobs(printer).first()
+        if printer is not None:
+            job = _claimable_jobs(printer).first()
+        else:
+            job, printer = _simulator_pick()
 
-        if job is None:
-            return None
-
-        if printer is None:
-            printer = job.printer
-
-            if printer is None or printer.has_station or printer.printer_status != Printer.STATUS_AVAILABLE:
-                printer = (
-                    Printer.objects
-                    .filter(printer_status=Printer.STATUS_AVAILABLE, station_key_hash="")
-                    .order_by("id")
-                    .first()
-                )
-
-        if printer is None:
+        if job is None or printer is None:
             return None
 
         claimed_printer = Printer.objects.filter(
@@ -774,9 +840,13 @@ def retry_print_job(job, actor):
 # Scanning paper documents
 # ---------------------------------------------------------------------------
 
-def scanners():
-    """Printers that can scan: those connected to a print station (it has the scanner)."""
-    return Printer.objects.exclude(station_key_hash="").order_by("printer_name", "id")
+def scanners(user=None):
+    """Printers that can scan: those connected to a print station (it has the scanner).
+
+    With a user: only the printers that user may use.
+    """
+    printers = printers_for(user) if user is not None else Printer.objects.order_by("country", "city", "printer_name", "id")
+    return printers.exclude(station_key_hash="")
 
 
 def create_scan_request(user, printer, channel="web"):
@@ -786,6 +856,11 @@ def create_scan_request(user, printer, channel="web"):
 
         if printer is None or not printer.has_station:
             raise WorkflowError("This printer has no scanner. Choose another printer.")
+
+        if not can_use_printer(user, printer):
+            raise WorkflowError(
+                f"You cannot use {printer.printer_name}: it belongs to an organisation you are not a member of."
+            )
 
         if printer.printer_status == Printer.STATUS_OFFLINE:
             raise WorkflowError(f"{printer.printer_name} is offline right now. Choose another printer.")
@@ -1018,20 +1093,48 @@ def set_printer_status(printer, new_status, actor):
     return printer
 
 
-def add_printer(printer_name, location, actor):
+def add_printer(printer_name, location, actor, country=None, city="", organization=None):
+    """Add a printer. Without an organisation it is public (usable by every customer)."""
+    from .models import COUNTRY_CHOICES, COUNTRY_LITHUANIA
+
     printer_name = printer_name.strip()
     location = location.strip()
+    city = (city or "").strip()
+    country = country or COUNTRY_LITHUANIA
 
     if not printer_name or not location:
         raise WorkflowError("Printer name and location are required.")
 
-    printer = Printer.objects.create(printer_name=printer_name[:100], location=location[:150])
+    if country not in dict(COUNTRY_CHOICES):
+        raise WorkflowError("Choose the country of the printer.")
+
+    printer = Printer.objects.create(
+        printer_name=printer_name[:100],
+        location=location[:150],
+        country=country,
+        city=city[:100],
+        organization=organization,
+    )
+    owner = f"for {organization.name}" if organization else "public"
     audit(
         AuditLog.EVENT_ADMIN_ACTION,
-        f"Administrator {actor.username} added printer {printer.printer_name} ({printer.location}).",
+        f"Administrator {actor.username} added printer {printer.printer_name} "
+        f"({printer.location}, {printer.place}, {owner}).",
         user=actor,
     )
     return printer
+
+
+def set_printer_owner(printer, organization, actor):
+    """Make a printer public (organization=None) or reserve it for an organisation."""
+    Printer.objects.filter(pk=printer.pk).update(organization=organization)
+    printer.organization = organization
+    owner = f"reserved for {organization.name}" if organization else "made public"
+    audit(
+        AuditLog.EVENT_ADMIN_ACTION,
+        f"Administrator {actor.username}: printer {printer.printer_name} {owner}.",
+        user=actor,
+    )
 
 
 def process_next_print_job(fail_rate=0.0, force_failure=False, rng=None, actor=None):

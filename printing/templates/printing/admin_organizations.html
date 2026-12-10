@@ -1,0 +1,68 @@
+{% extends "printing/base.html" %}
+{% load chapify %}
+
+{% block title %}Organisations{% endblock %}
+
+{% block content %}
+<div class="page-head"><div><h1>Organisations</h1><p>Universities, companies and other organisations with their own printers. A user becomes a member by confirming an email address at one of the organisation's domains; members can use the organisation's printers as well as the {{ public_printer_count }} public printer{{ public_printer_count|pluralize }}. {{ regular_customer_count }} customer{{ regular_customer_count|pluralize }} use{{ regular_customer_count|pluralize:"s," }} only public printers.</p></div></div>
+
+<div class="grid grid-main-side">
+  <section class="sheet sheet-flush">
+    {% if organizations %}
+    <div class="table-wrap">
+      <table class="data">
+        <thead><tr><th>Organisation</th><th>Email domains</th><th class="num">Members</th><th class="num">Printers</th><th>Status</th><th></th></tr></thead>
+        <tbody>
+        {% for organization in organizations %}
+          <tr>
+            <td><strong>{{ organization.name }}</strong><br><span class="small subtle">{{ organization.get_kind_display }} · {% if organization.city %}{{ organization.city }}, {% endif %}{{ organization.get_country_display }}</span></td>
+            <td>
+              <form method="post" action="{% url 'admin_organization_action' organization.pk %}" class="btn-row">
+                {% csrf_token %}
+                <label class="visually-hidden" for="domains-{{ organization.pk }}">Email domains of {{ organization.name }}</label>
+                <input type="text" id="domains-{{ organization.pk }}" name="domains" class="input-wide" value="{{ organization.domain_list|join:', ' }}" spellcheck="false" autocomplete="off">
+                <button type="submit" name="action" value="domains" class="btn btn-sm">Save</button>
+              </form>
+            </td>
+            <td class="num"><a href="{% url 'admin_users' %}?organization={{ organization.pk }}">{{ organization.member_count }}</a></td>
+            <td class="num"><a href="{% url 'admin_printers' %}?owner={{ organization.pk }}">{{ organization.printer_count }}</a></td>
+            <td><span class="status status-{% if organization.is_active %}ok{% else %}neutral{% endif %}">{% if organization.is_active %}Active{% else %}Deactivated{% endif %}</span></td>
+            <td>
+              <form method="post" action="{% url 'admin_organization_action' organization.pk %}">
+                {% csrf_token %}
+                {% if organization.is_active %}
+                  <button type="submit" name="action" value="deactivate" class="btn btn-sm btn-quiet">Deactivate</button>
+                {% else %}
+                  <button type="submit" name="action" value="activate" class="btn btn-sm">Activate</button>
+                {% endif %}
+              </form>
+            </td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="empty"><h3>No organisations yet</h3><p>All printers are public until you add an organisation and reserve printers for it.</p></div>
+    {% endif %}
+  </section>
+
+  <section class="sheet">
+    <h2>Add an organisation</h2>
+    <form method="post" novalidate>
+      {% csrf_token %}
+      {% for field in form %}
+      <div class="field{% if field.errors %} has-error{% endif %}">
+        <label for="{{ field.id_for_label }}">{{ field.label }}</label>
+        {{ field }}
+        {% if field.help_text %}<span class="help">{{ field.help_text }}</span>{% endif %}
+        {{ field.errors }}
+      </div>
+      {% endfor %}
+      <button type="submit" class="btn btn-primary">Add organisation</button>
+    </form>
+    <h3 class="sheet-subhead">How membership works</h3>
+    <p class="small muted">When a user registers (or later, on the Account page) with an address at one of these domains, Chapify emails a confirmation link. Only after the link is opened does the user become a member, so typing someone else's university address is not enough. Deactivating an organisation stops its members from using its printers; reserve printers for it on the Printers page.</p>
+  </section>
+</div>
+{% endblock %}

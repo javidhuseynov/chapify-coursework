@@ -56,7 +56,10 @@ already been deleted. Payments are not refunded automatically.
 - **Block**: the user can no longer log in, any open session ends immediately and all their API
   tokens (signed-in apps) are revoked. Their existing requests stay in the system.
 - **Unblock**: access is restored.
-- **Make administrator / Make student**: changes the role.
+- **Make administrator / Make customer**: changes the role.
+- **Customer type** shows *Regular customer* or *Member of …*; filter by organisation.
+  **Remove from organisation** ends a membership (the user can join again only by confirming
+  the email address again).
 - You cannot block or change the role of your own account (prevents locking yourself out).
 - Every change is written to the audit log.
 
@@ -73,9 +76,31 @@ It lists checkout sessions, payments (card brand and last four digits only) and 
 a webhook that Chapify did not accept (for example because Chapify was stopped) is retried
 automatically, or can be sent again with the action *Send the selected webhooks again*.
 
+## 4a. Organisations
+
+**Organisations** lists universities, companies and other organisations with their email
+domains, number of members and printers.
+
+- **Add an organisation**: name, type, country, city and email domains separated by commas
+  (`vu.lt, stud.vu.lt`). Subdomains are included: `vu.lt` also covers `mif.vu.lt`. A domain can
+  belong to one organisation only.
+- Users join by themselves: when they register (or later on their Account page) with an address
+  at one of the domains, Chapify emails them a confirmation link. Only after opening it are they
+  members. Typing someone else's university address is therefore not enough.
+- **Save** next to the domains changes them; existing members stay members.
+- **Deactivate**: members can no longer use the organisation's printers and nobody can join;
+  **Activate** restores it.
+- Reserve printers for the organisation on the **Printers** page.
+
 ## 5. Printers and print stations
 
-- **Add printer**: name and location.
+- **Add printer**: name, venue and address, country, city, and **Who can use it**: everyone
+  (a public printer, e.g. in a shopping centre or shop) or one organisation's members.
+- **Used by** column: change whether a printer is public or reserved for an organisation.
+- Filter the list by country and by owner.
+- Each request goes to the printer the customer chose, and waits there if that printer is busy or
+  offline (the customer is going there to collect it). Requests made through the API without a
+  printer go to any available printer the customer may use.
 - **Connect a print station**: generates the printer's **station key** and shows it once, with the
   command to start the station. The printer stays *Offline* until the station connects. The key
   works only for the printer API and only for this printer's jobs; Chapify stores only its
@@ -132,8 +157,11 @@ To fill an empty database before a demonstration:
 python manage.py seed_demo --password <choose-a-password>
 ```
 
-It creates `demo_admin`, `demo_student`, `demo_student2`, two printers and requests in every
-state (completed, failed, queued, payment declined, awaiting payment, cancelled).
+It creates 7 organisations (six Baltic universities and a fictional company), 16 simulated
+printers in Lithuania, Latvia and Estonia (public and organisation printers),
+`demo_admin`, `demo_student` (member of Vilnius University), `demo_student2` (regular customer),
+`demo_worker` (employee of the demo company) and requests in every state (completed, failed,
+queued, payment declined, awaiting payment, cancelled).
 
 ## 9. Security settings (for a hosted deployment)
 

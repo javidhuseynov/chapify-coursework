@@ -16,7 +16,7 @@
     <table class="kv">
       <tr><th>Username</th><td>{{ user.get_username }}</td></tr>
       <tr><th>Email address</th><td>{{ user.email|default:"Not set" }}</td></tr>
-      <tr><th>Account type</th><td>{% if is_chapify_admin %}Administrator{% else %}Student account{% endif %}</td></tr>
+      <tr><th>Account type</th><td>{% if is_chapify_admin %}Administrator{% elif member_of %}Organisational customer{% else %}Regular customer{% endif %}</td></tr>
       <tr><th>Member since</th><td>{{ user.date_joined|date:"j F Y" }}</td></tr>
       <tr><th>Last login</th><td>{{ user.last_login|date:"j F Y, H:i"|default:"-" }}</td></tr>
     </table>
@@ -38,6 +38,25 @@
     <p class="small muted section">Changing your password also logs out every signed-in app.</p>
   </section>
 </div>
+
+<section class="sheet section">
+  <h2>Organisation</h2>
+  {% if member_of %}
+  <p>You are a member of <strong>{{ member_of.name }}</strong>{% if joined_at %} since {{ joined_at|date:"j F Y" }}{% endif %}. You can use its printers as well as all public printers.</p>
+  <form method="post" action="{% url 'account_leave_organization' %}">
+    {% csrf_token %}
+    <button type="submit" class="btn btn-sm btn-quiet">Leave {{ member_of.name }}</button>
+  </form>
+  {% elif matching_organization %}
+  <p>Your address {{ user.email }} belongs to <strong>{{ matching_organization.name }}</strong>. Confirm it to use the organisation's printers; we will email you a link.</p>
+  <form method="post" action="{% url 'account_request_organization' %}">
+    {% csrf_token %}
+    <button type="submit" class="btn btn-primary">Send confirmation link</button>
+  </form>
+  {% else %}
+  <p>You are a regular customer: you can use all public printers, for example in shopping centres and shops. Students and employees of organisations that use Chapify get access to their organisation's printers by registering with their organisation email address.</p>
+  {% endif %}
+</section>
 
 <section class="sheet section">
   <h2>Signed-in apps</h2>

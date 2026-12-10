@@ -20,6 +20,9 @@ urlpatterns = [
     path("help/", views.help_page, name="help"),
     path("account/", views.account, name="account"),
     path("account/tokens/<int:token_id>/revoke/", views.account_revoke_token, name="account_revoke_token"),
+    path("account/organisation/request/", views.account_request_organization, name="account_request_organization"),
+    path("account/organisation/confirm/<str:token>/", views.account_confirm_organization, name="account_confirm_organization"),
+    path("account/organisation/leave/", views.account_leave_organization, name="account_leave_organization"),
 
     path("request/<int:request_id>/edit/", views.edit_print_request, name="edit_print_request"),
     path("request/<int:request_id>/cancel/", views.cancel_print_request, name="cancel_print_request"),
@@ -37,6 +40,13 @@ urlpatterns = [
     path("admin-printers/", views.admin_printers, name="admin_printers"),
     path("admin-printers/<int:printer_id>/status/", views.admin_printer_status, name="admin_printer_status"),
     path("admin-printers/<int:printer_id>/station/", views.admin_printer_station, name="admin_printer_station"),
+    path("admin-printers/<int:printer_id>/owner/", views.admin_printer_owner, name="admin_printer_owner"),
+    path("admin-organisations/", views.admin_organizations, name="admin_organizations"),
+    path(
+        "admin-organisations/<int:organization_id>/action/",
+        views.admin_organization_action,
+        name="admin_organization_action",
+    ),
 
     path("api/my/requests/", views.api_my_requests, name="api_my_requests"),
     path("api/my/requests/<int:request_id>/", views.api_request_detail, name="api_request_detail"),
@@ -55,6 +65,7 @@ urlpatterns = [
     path("api/requests/<int:request_id>/cancel/", views.api_cancel_print_request, name="api_cancel_print_request"),
     path("api/requests/<int:request_id>/digital-copy/", views.api_digital_copy, name="api_digital_copy"),
 
+    path("api/printers/", views.api_printers, name="api_printers"),
     path("api/scanners/", views.api_scanners, name="api_scanners"),
     path("api/my/scans/", views.api_my_scans, name="api_my_scans"),
     path("api/scans/create/", views.api_create_scan, name="api_create_scan"),

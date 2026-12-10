@@ -6,7 +6,8 @@ from django import forms
 
 from .validators import DocumentValidationError, inspect_uploaded_document
 
-from .models import Document, PrintRequest, PrintSettings
+from .models import COUNTRY_CHOICES, Document, Organization, PrintRequest, PrintSettings, Printer
+from .organizations import grouped_printer_choices
 from .page_ranges import PageRangeError, normalise_page_range
 
 from django.contrib.auth.forms import UserCreationForm
@@ -59,11 +60,20 @@ class PrintSettingsForm(forms.ModelForm):
         widget=forms.RadioSelect,
         initial=PrintRequest.OUTPUT_PRINT,
     )
+    printer = forms.TypedChoiceField(
+        label="Printer",
+        coerce=int,
+        required=False,
+        empty_value=None,
+        help_text="Where you will collect the printed copies.",
+    )
 
-    def __init__(self, *args, page_count=1, is_scan=False, **kwargs):
+    def __init__(self, *args, page_count=1, is_scan=False, printers=None, **kwargs):
         super().__init__(*args, **kwargs)
         self.page_count = page_count
         self.is_scan = is_scan
+        self.printers = {printer.pk: printer for printer in (printers if printers is not None else [])}
+        self.fields["printer"].choices = [("", "Choose a printer")] + grouped_printer_choices(self.printers.values())
 
         if not is_scan:
             # An uploaded PDF already is a digital copy: printing is the only output.
@@ -106,6 +116,17 @@ class PrintSettingsForm(forms.ModelForm):
             self.add_error("page_range", str(error))
 
         cleaned_data.setdefault("output", PrintRequest.OUTPUT_PRINT)
+
+        if cleaned_data.get("output") == PrintRequest.OUTPUT_DIGITAL:
+            cleaned_data["printer"] = None
+        elif cleaned_data.get("printer") is None:
+            if not self.printers:
+                self.add_error("printer", "No printer is available to you right now.")
+            elif "printer" not in self.errors:
+                self.add_error("printer", "Choose the printer where you will collect the copies.")
+        else:
+            cleaned_data["printer"] = self.printers[cleaned_data["printer"]]
+
         return cleaned_data
 
     @staticmethod
@@ -120,22 +141,50 @@ class PrintSettingsForm(forms.ModelForm):
             "page_choice": PAGES_CUSTOM if settings_.page_range else PAGES_ALL,
             "page_range": settings_.page_range.replace(",", ", "),
             "output": print_request.output,
+            "printer": print_request.printer_id,
         }
 
 
 class ScanRequestForm(forms.Form):
-    printer = forms.ModelChoiceField(
+    printer = forms.TypedChoiceField(
         label="Printer with scanner",
-        queryset=None,
-        widget=forms.RadioSelect,
-        empty_label=None,
+        coerce=int,
         error_messages={"required": "Choose the printer where you will scan."},
     )
 
     def __init__(self, *args, scanners=None, **kwargs):
         super().__init__(*args, **kwargs)
-        self.fields["printer"].queryset = scanners
-        self.fields["printer"].label_from_instance = lambda printer: f"{printer.printer_name}, {printer.location}"
+        self.scanners = {printer.pk: printer for printer in scanners}
+        self.fields["printer"].choices = [("", "Choose a printer")] + grouped_printer_choices(self.scanners.values())
+
+    def clean_printer(self):
+        return self.scanners[self.cleaned_data["printer"]]
+
+
+class OrganizationForm(forms.Form):
+    name = forms.CharField(max_length=150)
+    kind = forms.ChoiceField(label="Type", choices=Organization.KIND_CHOICES)
+    country = forms.ChoiceField(choices=COUNTRY_CHOICES)
+    city = forms.CharField(max_length=100, required=False)
+    domains = forms.CharField(
+        label="Email domains",
+        max_length=1000,
+        help_text="Separated by commas, e.g. vu.lt, stud.vu.lt. Subdomains are included.",
+        widget=forms.TextInput(attrs={"placeholder": "vu.lt, stud.vu.lt", "autocomplete": "off", "spellcheck": "false"}),
+    )
+
+
+class AddPrinterForm(forms.Form):
+    printer_name = forms.CharField(label="Name", max_length=100)
+    location = forms.CharField(label="Venue and address", max_length=150)
+    country = forms.ChoiceField(choices=COUNTRY_CHOICES)
+    city = forms.CharField(max_length=100)
+    organization = forms.ModelChoiceField(
+        label="Who can use it",
+        queryset=Organization.objects.all(),
+        required=False,
+        empty_label="Everyone (public printer)",
+    )
 
 
 REGISTRATION_FORM_SALT = "chapify.registration-form"

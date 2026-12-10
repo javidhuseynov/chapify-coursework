@@ -1,4 +1,4 @@
-{% comment %}Search + status filter. Expects: search_label, search_query, status_choices, selected_status, reset_url.{% endcomment %}
+{% comment %}Search + status filter. Optional: organizations, selected_organization. Expects: search_label, search_query, status_choices, selected_status, reset_url.{% endcomment %}
 <form method="get" class="filters" role="search">
   <div class="field">
     <label for="q">Search</label>
@@ -13,6 +13,16 @@
     </select>
   </div>
   {% endif %}
+  {% if organizations %}
+  <div class="field narrow">
+    <label for="organization">Organisation</label>
+    <select id="organization" name="organization">
+      <option value="">Any</option>
+      <option value="none" {% if selected_organization == "none" %}selected{% endif %}>Regular customers</option>
+      {% for organization in organizations %}<option value="{{ organization.pk }}" {% if selected_organization == organization.pk|stringformat:"s" %}selected{% endif %}>{{ organization.name }}</option>{% endfor %}
+    </select>
+  </div>
+  {% endif %}
   <button type="submit" class="btn">Apply</button>
-  {% if search_query or selected_status %}<a class="btn btn-quiet" href="{{ reset_url }}">Clear</a>{% endif %}
+  {% if search_query or selected_status or selected_organization %}<a class="btn btn-quiet" href="{{ reset_url }}">Clear</a>{% endif %}
 </form>

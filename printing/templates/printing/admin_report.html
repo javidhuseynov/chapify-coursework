@@ -22,7 +22,7 @@
       <thead><tr><th>Status</th><th class="num">Count</th></tr></thead>
       <tbody>
       {% for row in table.rows %}
-        <tr><td><span class="status status-{{ row.code|status_tone }}">{{ row.code|code_label }}</span></td><td class="num">{{ row.total }}</td></tr>
+        <tr><td>{% if row.label %}{{ row.label }}{% else %}<span class="status status-{{ row.code|status_tone }}">{{ row.code|code_label }}</span>{% endif %}</td><td class="num">{{ row.total }}</td></tr>
       {% empty %}
         <tr><td colspan="2" class="subtle">No data yet.</td></tr>
       {% endfor %}

@@ -93,18 +93,45 @@ WSGI_APPLICATION = 'chapify.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/6.0/ref/settings/#databases
 
-DATABASES = {
-    'default': {
-        'ENGINE': 'django.db.backends.sqlite3',
-        'NAME': BASE_DIR / 'db.sqlite3',
-        'OPTIONS': {
-            # Start write transactions immediately so concurrent workflow
-            # updates are serialised instead of failing with "database is locked".
-            'transaction_mode': 'IMMEDIATE',
-            'timeout': 20,
-        },
+def database_from_url(url):
+    """postgresql://user:password@host:5432/name -> Django DATABASES entry."""
+    from urllib.parse import unquote, urlsplit
+
+    parts = urlsplit(url)
+
+    if parts.scheme not in ("postgres", "postgresql"):
+        raise ValueError("CHAPIFY_DATABASE_URL must start with postgresql://")
+
+    return {
+        "ENGINE": "django.db.backends.postgresql",
+        "NAME": unquote(parts.path.lstrip("/")),
+        "USER": unquote(parts.username or ""),
+        "PASSWORD": unquote(parts.password or ""),
+        "HOST": parts.hostname or "",
+        "PORT": str(parts.port or ""),
+        "CONN_MAX_AGE": 60,
     }
-}
+
+
+# SQLite by default (nothing to install). For PostgreSQL install
+# requirements-postgres.txt and set CHAPIFY_DATABASE_URL in .env.
+DATABASE_URL = env_str("CHAPIFY_DATABASE_URL", "")
+
+if DATABASE_URL:
+    DATABASES = {"default": database_from_url(DATABASE_URL)}
+else:
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.sqlite3',
+            'NAME': BASE_DIR / 'db.sqlite3',
+            'OPTIONS': {
+                # Start write transactions immediately so concurrent workflow
+                # updates are serialised instead of failing with "database is locked".
+                'transaction_mode': 'IMMEDIATE',
+                'timeout': 20,
+            },
+        }
+    }
 
 
 # Password validation
@@ -210,6 +237,7 @@ SPECTACULAR_SETTINGS = {
     "TAGS": [
         {"name": "Authentication", "description": "API tokens"},
         {"name": "Print requests", "description": "Upload, price, pay and track print requests"},
+        {"name": "Printers", "description": "Printers you can use: public ones and those of your organisation"},
         {"name": "Scanning", "description": "Scan paper documents at a printer (digital copy or more printed copies)"},
         {"name": "Administration", "description": "Administrator-only views (ADMIN role)"},
         {"name": "Print stations", "description": "Used by the print station application (printer key)"},
@@ -231,6 +259,21 @@ DOCUMENT_RETENTION_HOURS = env_int("CHAPIFY_DOCUMENT_RETENTION_HOURS", 24)
 # printer, and a user may have this many waiting scan requests at once.
 SCAN_WAIT_MINUTES = env_int("CHAPIFY_SCAN_WAIT_MINUTES", 30)
 SCAN_MAX_WAITING_PER_USER = 3
+
+# Organisations: membership is confirmed through a link sent to the user's
+# email address. Without SMTP settings the email is printed in the console
+# window of the server (enough for local development and the demo).
+ORGANIZATION_CONFIRMATION_HOURS = env_int("CHAPIFY_ORGANIZATION_CONFIRMATION_HOURS", 72)
+EMAIL_HOST = env_str("CHAPIFY_EMAIL_HOST", "")
+EMAIL_BACKEND = (
+    "django.core.mail.backends.smtp.EmailBackend" if EMAIL_HOST
+    else "django.core.mail.backends.console.EmailBackend"
+)
+EMAIL_PORT = env_int("CHAPIFY_EMAIL_PORT", 587)
+EMAIL_HOST_USER = env_str("CHAPIFY_EMAIL_HOST_USER", "")
+EMAIL_HOST_PASSWORD = env_str("CHAPIFY_EMAIL_HOST_PASSWORD", "")
+EMAIL_USE_TLS = env_bool("CHAPIFY_EMAIL_USE_TLS", True)
+DEFAULT_FROM_EMAIL = env_str("CHAPIFY_DEFAULT_FROM_EMAIL", "Chapify <no-reply@chapify.example>")
 
 
 # Payment gateway (printing/payment_gateways.py).

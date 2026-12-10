@@ -101,6 +101,12 @@ class ChapifyTestCase(TestCase):
         cache.clear()
         super()._callSetUp()
 
+    def printer_id(self):
+        """Id of a public printer (the migrations create one) for print settings forms."""
+        from printing.models import Printer
+
+        return Printer.objects.filter(organization__isnull=True).order_by("id").values_list("pk", flat=True).first()
+
     def make_user(self, username="alice"):
         return User.objects.create_user(username=username, email=f"{username}@example.com", password=PASSWORD)
 

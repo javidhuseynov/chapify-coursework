@@ -68,3 +68,51 @@ jobs:
           CHAPIFY_ALLOWED_HOSTS: chapify.example.org
           CHAPIFY_SECRET_KEY: ci-deploy-check-Zq8vR2nL5tYw0mXc7HbK4sJ9dPfG3aEuV6oNiT1lQyWzB
         run: python manage.py check --deploy --fail-level WARNING
+
+  postgres:
+    name: PostgreSQL / Python 3.13
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: chapify
+          POSTGRES_PASSWORD: ci-only-not-a-real-password
+          POSTGRES_DB: chapify
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U chapify"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      CHAPIFY_SECRET_KEY: ci-only-not-a-real-secret
+      CHAPIFY_PAY_API_KEY: sk_test_ci-only-not-a-real-key
+      CHAPIFY_PAY_WEBHOOK_SECRET: whsec_ci-only-not-a-real-secret
+      CHAPIFY_DEBUG: "False"
+      CHAPIFY_DATABASE_URL: postgresql://chapify:ci-only-not-a-real-password@localhost:5432/chapify
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install dependencies (with the PostgreSQL driver)
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-postgres.txt
+
+      - name: Migrations apply on PostgreSQL
+        run: python manage.py migrate
+
+      - name: Run tests on PostgreSQL
+        run: python manage.py test --verbosity 2
+
+      - name: Demo data on PostgreSQL
+        run: python manage.py seed_demo --password Ci-demo-pass-123
