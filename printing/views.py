@@ -21,11 +21,22 @@ from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
-from . import api_tokens, page_ranges, payments, pricing, services, stations
-from .forms import DocumentUploadForm, PrintSettingsForm, RegisterForm, ScanRequestForm
+from django.urls import reverse
+
+from . import api_tokens, organizations, page_ranges, payments, pricing, services, stations
+from .forms import (
+    AddPrinterForm,
+    DocumentUploadForm,
+    OrganizationForm,
+    PrintSettingsForm,
+    RegisterForm,
+    ScanRequestForm,
+)
 from .models import (
+    COUNTRY_CHOICES,
     AuditLog,
     Document,
+    Organization,
     PaymentTransaction,
     Printer,
     PrintJob,
@@ -212,8 +223,24 @@ def pricing_context(document, form=None):
     return {"pricing_data": data, "estimate": estimate}
 
 
-def settings_form(document, data=None, initial=None):
-    return PrintSettingsForm(data, initial=initial, page_count=document.page_count, is_scan=document.is_scan)
+def settings_form(document, user, data=None, initial=None):
+    printers = list(organizations.printers_for(user))
+
+    if initial is None and data is None:
+        # Suggest a printer: for a scan the printer that scanned it, otherwise
+        # the printer of the user's last request (if the user may still use it).
+        usable = {printer.pk for printer in printers}
+        scan = getattr(document, "scan_request", None) if document.is_scan else None
+        last = (
+            PrintRequest.objects.filter(user=user, printer__isnull=False)
+            .order_by("-created_at").values_list("printer_id", flat=True).first()
+        )
+        suggested = scan.printer_id if scan is not None and scan.printer_id else last
+        initial = {"printer": suggested} if suggested in usable else {}
+
+    return PrintSettingsForm(
+        data, initial=initial, page_count=document.page_count, is_scan=document.is_scan, printers=printers
+    )
 
 
 def format_page_price(value):
@@ -282,14 +309,80 @@ def account(request):
     else:
         password_form = PasswordChangeForm(request.user)
 
+    member_of = organizations.user_organization(request.user)
+    matching = organizations.organization_for_email(request.user.email)
+
     return render(
         request,
         "printing/account.html",
         {
             "password_form": password_form,
             "api_tokens": api_tokens.active_tokens(request.user),
+            "member_of": member_of,
+            "matching_organization": matching if matching != member_of else None,
+            "joined_at": request.user.profile.organization_joined_at if member_of else None,
         },
     )
+
+
+def _confirmation_link(request):
+    return lambda token: request.build_absolute_uri(reverse("account_confirm_organization", args=[token]))
+
+
+def send_organization_confirmation(request, user):
+    """Email a membership link if the user's address belongs to an organisation."""
+    organization = organizations.organization_for_email(user.email)
+
+    if organization is None or organizations.user_organization(user) == organization:
+        return None
+
+    organizations.send_membership_email(user, organization, _confirmation_link(request))
+    return organization
+
+
+@login_required
+@require_POST
+def account_request_organization(request):
+    if not rate_limits.hit("org-confirmation", str(request.user.pk), 5, 60 * 60):
+        messages.error(request, "Too many confirmation emails. Please try again later.")
+        return redirect("account")
+
+    organization = send_organization_confirmation(request, request.user)
+
+    if organization is None:
+        messages.error(request, "Your email address does not belong to an organisation in Chapify.")
+    else:
+        messages.success(
+            request, f"We sent a confirmation link to {request.user.email}. Open it to join {organization.name}."
+        )
+
+    return redirect("account")
+
+
+@login_required
+@require_GET
+def account_confirm_organization(request, token):
+    try:
+        organization = organizations.confirm_membership(request.user, token)
+    except organizations.OrganizationError as error:
+        messages.error(request, str(error))
+    else:
+        messages.success(request, f"You are now a member of {organization.name} and can use its printers.")
+
+    return redirect("account")
+
+
+@login_required
+@require_POST
+def account_leave_organization(request):
+    try:
+        name = organizations.leave_organization(request.user, request.user)
+    except organizations.OrganizationError as error:
+        messages.error(request, str(error))
+    else:
+        messages.success(request, f"You left {name}. You can still use all public printers.")
+
+    return redirect("account")
 
 
 @login_required
@@ -331,6 +424,14 @@ def register(request):
                 user=user,
             )
             login(request, user)  # LOGIN_SUCCESS is logged by printing.signals
+            organization = send_organization_confirmation(request, user)
+
+            if organization is not None:
+                messages.info(
+                    request,
+                    f"Your address belongs to {organization.name}. Open the link we sent to {user.email} "
+                    "to use its printers. Public printers can be used right away.",
+                )
 
             return redirect("home")
 
@@ -391,7 +492,7 @@ def print_settings(request, document_id):
         return redirect("upload_document")
 
     if request.method == "POST":
-        form = settings_form(document, request.POST)
+        form = settings_form(document, request.user, request.POST)
 
         if form.is_valid():
             try:
@@ -406,7 +507,7 @@ def print_settings(request, document_id):
 
             return redirect("payment", request_id=print_request.id)
     else:
-        form = settings_form(document)
+        form = settings_form(document, request.user)
 
     return render(
         request,
@@ -660,7 +761,7 @@ def edit_print_request(request, request_id):
     document = print_request.document
 
     if request.method == "POST":
-        form = settings_form(document, request.POST)
+        form = settings_form(document, request.user, request.POST)
 
         if form.is_valid():
             try:
@@ -675,7 +776,7 @@ def edit_print_request(request, request_id):
 
             return redirect("payment", request_id=print_request.id)
     else:
-        form = settings_form(document, initial=PrintSettingsForm.initial_for(print_request))
+        form = settings_form(document, request.user, initial=PrintSettingsForm.initial_for(print_request))
 
     return render(
         request,
@@ -737,7 +838,7 @@ def pdf_attachment(file_name, content):
 @login_required
 def scan_start(request):
     """Choose the printer where the paper document will be scanned."""
-    scanners = services.scanners()
+    scanners = list(services.scanners(request.user))
 
     if request.method == "POST":
         form = ScanRequestForm(request.POST, scanners=scanners)
@@ -757,7 +858,7 @@ def scan_start(request):
         "printing/scan_start.html",
         {
             "form": form,
-            "has_scanners": scanners.exists(),
+            "has_scanners": bool(scanners),
             "scan_price": pricing.SCAN_PAGE_PRICE,
             "wait_minutes": settings.SCAN_WAIT_MINUTES,
             "waiting_scans": ScanRequest.objects.filter(
@@ -807,9 +908,13 @@ def admin_report(request):
     )
     completed = PrintRequest.objects.filter(status=PrintRequest.STATUS_COMPLETED).select_related("settings")
 
-    def breakdown(queryset, field):
+    def breakdown(queryset, field, labels=None, empty=""):
         return [
-            {"code": row[field], "total": row["total"]}
+            {
+                "code": row[field],
+                "label": (labels or {}).get(row[field], row[field] or empty) if labels is not None or empty else None,
+                "total": row["total"],
+            }
             for row in queryset.values(field).annotate(total=Count("id")).order_by("-total")
         ]
 
@@ -829,6 +934,13 @@ def admin_report(request):
                 {"title": "Payments", "rows": breakdown(PaymentTransaction.objects, "payment_status")},
                 {"title": "Print jobs", "rows": breakdown(PrintJob.objects, "job_status")},
                 {"title": "Printers", "rows": breakdown(Printer.objects, "printer_status")},
+                {"title": "Printers by country", "rows": breakdown(Printer.objects, "country", dict(COUNTRY_CHOICES))},
+                {
+                    "title": "Requests by customer type",
+                    "rows": breakdown(
+                        PrintRequest.objects, "user__profile__organization__name", empty="Regular customers"
+                    ),
+                },
             ],
         },
     )
@@ -940,6 +1052,7 @@ USER_ACTIONS = {
     "unblock": ("status", Profile.STATUS_ACTIVE, "unblocked"),
     "make_admin": ("role", Profile.ROLE_ADMIN, "is now an administrator"),
     "make_user": ("role", Profile.ROLE_USER, "is now a normal user"),
+    "remove_organization": ("organization", None, "was removed from their organisation"),
 }
 
 
@@ -952,14 +1065,21 @@ def admin_users(request):
         .annotate(request_count=Count("printrequest"))
         .order_by("username")
     )
+    users = users.select_related("profile__organization")
     search_query = request.GET.get("q", "").strip()
     status_filter = request.GET.get("status", "").strip()
+    organization_filter = request.GET.get("organization", "").strip()
 
     if search_query:
         users = users.filter(Q(username__icontains=search_query) | Q(email__icontains=search_query))
 
     if status_filter:
         users = users.filter(profile__account_status=status_filter)
+
+    if organization_filter == "none":
+        users = users.filter(profile__organization__isnull=True)
+    elif organization_filter.isdigit():
+        users = users.filter(profile__organization_id=int(organization_filter))
 
     return render(
         request,
@@ -969,6 +1089,8 @@ def admin_users(request):
             "search_query": search_query,
             "selected_status": status_filter,
             "status_choices": Profile.STATUS_CHOICES,
+            "selected_organization": organization_filter,
+            "organizations": Organization.objects.all(),
         },
     )
 
@@ -988,9 +1110,11 @@ def admin_user_action(request, user_id):
     try:
         if kind == "status":
             services.set_account_status(target, value, request.user)
+        elif kind == "organization":
+            organizations.leave_organization(target, request.user)
         else:
             services.set_role(target, value, request.user)
-    except services.WorkflowError as error:
+    except (services.WorkflowError, organizations.OrganizationError) as error:
         messages.error(request, str(error))
     else:
         messages.success(request, f"{target.username} {label}.")
@@ -1041,31 +1165,56 @@ def admin_transactions(request):
 
 @chapify_admin_required
 def admin_printers(request):
-    """Printer resources: add printers and change their availability."""
+    """Printer resources: add printers, choose who may use them, change their availability."""
     if request.method == "POST":
-        try:
-            printer = services.add_printer(
-                request.POST.get("printer_name", ""),
-                request.POST.get("location", ""),
-                request.user,
-            )
-        except services.WorkflowError as error:
-            messages.error(request, str(error))
-        else:
-            messages.success(request, f"Printer {printer.printer_name} added.")
+        form = AddPrinterForm(request.POST)
+
+        if form.is_valid():
+            data = form.cleaned_data
+            try:
+                printer = services.add_printer(
+                    data["printer_name"],
+                    data["location"],
+                    request.user,
+                    country=data["country"],
+                    city=data["city"],
+                    organization=data["organization"],
+                )
+            except services.WorkflowError as error:
+                messages.error(request, str(error))
+            else:
+                messages.success(request, f"Printer {printer.printer_name} added.")
+            return redirect("admin_printers")
+
+        messages.error(request, "The printer was not added: " + " ".join(
+            f"{form.fields[name].label or name}: {' '.join(errors)}" for name, errors in form.errors.items()
+        ))
         return redirect("admin_printers")
 
     stations.expire_silent_stations()
-    printers = list(
+    printers = (
         Printer.objects
+        .select_related("organization")
         .annotate(
             job_count=Count("printjob", distinct=True),
             waiting_scan_count=Count(
                 "scan_requests", filter=Q(scan_requests__status=ScanRequest.STATUS_WAITING), distinct=True
             ),
         )
-        .order_by("printer_name")
+        .order_by("country", "city", "printer_name")
     )
+    country_filter = request.GET.get("country", "").strip()
+    owner_filter = request.GET.get("owner", "").strip()
+
+    if country_filter in dict(COUNTRY_CHOICES):
+        printers = printers.filter(country=country_filter)
+
+    if owner_filter == "public":
+        printers = printers.filter(organization__isnull=True)
+    elif owner_filter.isdigit():
+        printers = printers.filter(organization_id=int(owner_filter))
+
+    printers = list(printers)
     now = timezone.now()
     for printer in printers:
         printer.station_connected = stations.is_connected(printer, now)
@@ -1079,12 +1228,97 @@ def admin_printers(request):
         "printing/admin_printers.html",
         {
             "printers": printers,
+            "add_form": AddPrinterForm(),
+            "countries": COUNTRY_CHOICES,
+            "organizations": Organization.objects.all(),
+            "selected_country": country_filter,
+            "selected_owner": owner_filter,
             "manual_statuses": [
                 (value, label) for value, label in Printer.STATUS_CHOICES
                 if value in services.MANUAL_PRINTER_STATUSES
             ],
         },
     )
+
+
+@chapify_admin_required
+@require_POST
+def admin_printer_owner(request, printer_id):
+    printer = get_object_or_404(Printer, pk=printer_id)
+    value = request.POST.get("organization", "")
+    organization = get_object_or_404(Organization, pk=value) if value.isdigit() else None
+    services.set_printer_owner(printer, organization, request.user)
+    messages.success(
+        request,
+        f"{printer.printer_name} is now "
+        + (f"reserved for members of {organization.name}." if organization else "a public printer."),
+    )
+    return redirect("admin_printers")
+
+
+@chapify_admin_required
+def admin_organizations(request):
+    """Organisations whose members (confirmed by email domain) may use their printers."""
+    if request.method == "POST":
+        form = OrganizationForm(request.POST)
+
+        if form.is_valid():
+            data = form.cleaned_data
+            try:
+                organization = organizations.create_organization(
+                    data["name"], data["kind"], data["country"], data["city"], data["domains"], request.user
+                )
+            except organizations.OrganizationError as error:
+                messages.error(request, str(error))
+            else:
+                messages.success(request, f"Organisation {organization.name} added.")
+                return redirect("admin_organizations")
+    else:
+        form = OrganizationForm()
+
+    items = (
+        Organization.objects
+        .prefetch_related("domains")
+        .annotate(
+            member_count=Count("members", distinct=True),
+            printer_count=Count("printers", distinct=True),
+        )
+        .order_by("country", "name")
+    )
+
+    return render(
+        request,
+        "printing/admin_organizations.html",
+        {
+            "organizations": items,
+            "form": form,
+            "public_printer_count": Printer.objects.filter(organization__isnull=True).count(),
+            "regular_customer_count": Profile.objects.filter(
+                organization__isnull=True, role=Profile.ROLE_USER
+            ).count(),
+        },
+    )
+
+
+@chapify_admin_required
+@require_POST
+def admin_organization_action(request, organization_id):
+    organization = get_object_or_404(Organization, pk=organization_id)
+    action = request.POST.get("action")
+
+    try:
+        if action == "domains":
+            domains = organizations.update_domains(organization, request.POST.get("domains", ""), request.user)
+            messages.success(request, f"Domains of {organization.name}: {', '.join(domains)}.")
+        elif action in ("activate", "deactivate"):
+            organizations.set_active(organization, action == "activate", request.user)
+            messages.success(request, f"{organization.name} was {action}d.")
+        else:
+            messages.error(request, "Unknown action.")
+    except organizations.OrganizationError as error:
+        messages.error(request, str(error))
+
+    return redirect("admin_organizations")
 
 
 @chapify_admin_required
@@ -1231,7 +1465,12 @@ def api_create_print_request(request):
     if not serializer.is_valid():
         return Response(serializer.errors, status=400)
 
-    data = serializer.validated_data
+    data = dict(serializer.validated_data)
+
+    if data.get("printer") is not None:
+        data["printer"] = Printer.objects.filter(pk=data["printer"]).select_related("organization").first()
+        if data["printer"] is None:
+            return Response({"printer": ["No such printer."]}, status=400)
 
     if data.get("document"):
         document = Document.objects.filter(pk=data["document"], user=request.user).first()
@@ -1358,7 +1597,22 @@ def api_digital_copy(request, request_id):
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
 def api_scanners(request):
-    return Response(PrinterSerializer(services.scanners(), many=True).data)
+    return Response(PrinterSerializer(services.scanners(request.user), many=True).data)
+
+
+@extend_schema(
+    tags=["Printers"],
+    summary="List the printers you can use",
+    description=(
+        "Public printers (shopping centres, shops) plus, for confirmed members of an "
+        "organisation, that organisation's printers. Ordered by country and city."
+    ),
+    responses=PrinterSerializer(many=True),
+)
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def api_printers(request):
+    return Response(PrinterSerializer(organizations.printers_for(request.user), many=True).data)
 
 
 @extend_schema(

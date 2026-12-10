@@ -91,7 +91,8 @@ class PageSelectionWorkflowTests(ChapifyTestCase):
         self.client.login(username="alice", password=PASSWORD)
 
     def settings_data(self, **overrides):
-        data = {"copies": 2, "color_mode": "BW", "paper_format": "A4", "duplex_mode": "ONE_SIDED"}
+        data = {"copies": 2, "color_mode": "BW", "paper_format": "A4", "duplex_mode": "ONE_SIDED",
+                "printer": self.printer_id()}
         data.update(overrides)
         return data
 

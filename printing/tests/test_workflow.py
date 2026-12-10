@@ -43,7 +43,8 @@ class CreateRequestTests(ChapifyTestCase):
 
         response = self.client.post(
             reverse("print_settings", args=[document.id]),
-            {"document_pages": 10, "copies": 2, "color_mode": "COLOR", "paper_format": "A4", "duplex_mode": "ONE_SIDED"},
+            {"document_pages": 10, "copies": 2, "color_mode": "COLOR", "paper_format": "A4", "duplex_mode": "ONE_SIDED",
+             "printer": self.printer_id()},
         )
         print_request = PrintRequest.objects.get(document=document)
         self.assertRedirects(response, reverse("payment", args=[print_request.id]))
@@ -107,7 +108,8 @@ class EditAndCancelTests(ChapifyTestCase):
 
         response = self.client.post(
             reverse("edit_print_request", args=[self.print_request.id]),
-            {"document_pages": 1, "copies": 1, "color_mode": "BW", "paper_format": "A4", "duplex_mode": "ONE_SIDED"},
+            {"document_pages": 1, "copies": 1, "color_mode": "BW", "paper_format": "A4", "duplex_mode": "ONE_SIDED",
+             "printer": self.printer_id()},
         )
         self.assertRedirects(response, reverse("payment", args=[self.print_request.id]))
 

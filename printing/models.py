@@ -6,6 +6,70 @@ from django.utils import timezone
 
 from .pricing import calculate_request_price
 
+
+# Chapify serves the Baltic states (all use the euro).
+COUNTRY_LITHUANIA = "LT"
+COUNTRY_LATVIA = "LV"
+COUNTRY_ESTONIA = "EE"
+COUNTRY_CHOICES = [
+    (COUNTRY_LITHUANIA, "Lithuania"),
+    (COUNTRY_LATVIA, "Latvia"),
+    (COUNTRY_ESTONIA, "Estonia"),
+]
+
+
+class Organization(models.Model):
+    """A university, company or other organisation with its own printers.
+
+    Users become members by confirming an email address at one of the
+    organisation's domains (see OrganizationDomain). Members can use the
+    organisation's printers in addition to all public printers.
+    """
+
+    KIND_UNIVERSITY = "UNIVERSITY"
+    KIND_COMPANY = "COMPANY"
+    KIND_OTHER = "OTHER"
+
+    KIND_CHOICES = [
+        (KIND_UNIVERSITY, "University or school"),
+        (KIND_COMPANY, "Company"),
+        (KIND_OTHER, "Other organisation"),
+    ]
+
+    name = models.CharField(max_length=150, unique=True)
+    kind = models.CharField(max_length=20, choices=KIND_CHOICES, default=KIND_UNIVERSITY)
+    country = models.CharField(max_length=2, choices=COUNTRY_CHOICES, default=COUNTRY_LITHUANIA)
+    city = models.CharField(max_length=100, blank=True, default="")
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["name"]
+
+    @property
+    def domain_list(self):
+        return [item.domain for item in self.domains.all()]
+
+    def __str__(self):
+        return self.name
+
+
+class OrganizationDomain(models.Model):
+    """An email domain whose owners may join the organisation, e.g. stud.vu.lt.
+
+    Subdomains match too: a rule for vu.lt also covers mif.vu.lt.
+    """
+
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name="domains")
+    domain = models.CharField(max_length=253, unique=True)
+
+    class Meta:
+        ordering = ["domain"]
+
+    def __str__(self):
+        return self.domain
+
+
 class Profile(models.Model):
     ROLE_USER = "USER"
     ROLE_ADMIN = "ADMIN"
@@ -28,6 +92,12 @@ class Profile(models.Model):
     user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
     role = models.CharField(max_length=10, choices=ROLE_CHOICES, default=ROLE_USER)
     account_status = models.CharField(max_length=10, choices=STATUS_CHOICES, default=STATUS_ACTIVE)
+    # Set only after the user confirmed an email address at one of the
+    # organisation's domains; without it the user is a regular customer.
+    organization = models.ForeignKey(
+        Organization, on_delete=models.SET_NULL, null=True, blank=True, related_name="members"
+    )
+    organization_joined_at = models.DateTimeField(null=True, blank=True)
 
     @property
     def is_admin(self):
@@ -171,6 +241,12 @@ class PrintRequest(models.Model):
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
     document = models.ForeignKey(Document, on_delete=models.CASCADE)
     settings = models.ForeignKey(PrintSettings, on_delete=models.CASCADE)
+    # The printer the user chose for printed copies. Empty (requests made
+    # before printer choice existed, or API requests without one): any
+    # printer the user may use.
+    printer = models.ForeignKey(
+        "Printer", on_delete=models.SET_NULL, null=True, blank=True, related_name="print_requests"
+    )
     status = models.CharField(max_length=30, choices=STATUS_CHOICES, default=STATUS_CREATED)
     output = models.CharField(max_length=20, choices=OUTPUT_CHOICES, default=OUTPUT_PRINT)
     # Number of SELECTED pages (settings.page_range), counted by the server.
@@ -297,7 +373,14 @@ class Printer(models.Model):
     ]
 
     printer_name = models.CharField(max_length=100)
-    location = models.CharField(max_length=150)
+    location = models.CharField(max_length=150)  # venue and address, e.g. "Library, 2nd floor, Muitinės g. 8"
+    country = models.CharField(max_length=2, choices=COUNTRY_CHOICES, default=COUNTRY_LITHUANIA)
+    city = models.CharField(max_length=100, blank=True, default="")
+    # Empty: a public printer (shopping centre, shop) that every customer can use.
+    # Set: only members of that organisation can use it.
+    organization = models.ForeignKey(
+        Organization, on_delete=models.PROTECT, null=True, blank=True, related_name="printers"
+    )
     printer_status = models.CharField(max_length=20, choices=STATUS_CHOICES, default=STATUS_AVAILABLE)
 
     # Print station (separate application, see print_station/). A printer with a
@@ -314,6 +397,16 @@ class Printer(models.Model):
     @property
     def has_station(self):
         return bool(self.station_key_hash)
+
+    @property
+    def is_public(self):
+        return self.organization_id is None
+
+    @property
+    def place(self):
+        """City and country, e.g. "Kaunas, Lithuania"."""
+        country = self.get_country_display()
+        return f"{self.city}, {country}" if self.city else country
 
     def __str__(self):
         return f"{self.printer_name} ({self.location})"
@@ -415,6 +508,7 @@ class AuditLog(models.Model):
     EVENT_DOCUMENT_SCANNED = "DOCUMENT_SCANNED"
     EVENT_SCAN_CANCELLED = "SCAN_CANCELLED"
     EVENT_DIGITAL_COPY_DOWNLOADED = "DIGITAL_COPY_DOWNLOADED"
+    EVENT_ORGANIZATION = "ORGANIZATION"
 
     EVENT_CHOICES = [
         (EVENT_LOGIN_SUCCESS, "Login success"),
@@ -443,6 +537,7 @@ class AuditLog(models.Model):
         (EVENT_DOCUMENT_SCANNED, "Document scanned"),
         (EVENT_SCAN_CANCELLED, "Scan cancelled or expired"),
         (EVENT_DIGITAL_COPY_DOWNLOADED, "Digital copy downloaded"),
+        (EVENT_ORGANIZATION, "Organisation membership or management"),
     ]
 
     user = models.ForeignKey(

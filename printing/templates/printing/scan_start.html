@@ -24,13 +24,12 @@
     {% if has_scanners %}
     <form method="post" class="sheet" novalidate>
       {% csrf_token %}
-      <fieldset class="choices field choices-stacked{% if form.printer.errors %} has-error{% endif %}">
-        <legend>{{ form.printer.label }}</legend>
-        {% for radio in form.printer %}
-          <label class="choice">{{ radio.tag }}<span>{{ radio.choice_label }}</span></label>
-        {% endfor %}
+      <div class="field{% if form.printer.errors %} has-error{% endif %}">
+        <label for="{{ form.printer.id_for_label }}">{{ form.printer.label }}</label>
+        {{ form.printer }}
+        <span class="help">Printers are grouped by city. You see public printers and those of your organisation.</span>
         {{ form.printer.errors }}
-      </fieldset>
+      </div>
       <div class="btn-row">
         <button type="submit" class="btn btn-primary btn-lg">Start scanning</button>
         <a class="btn btn-quiet" href="{% url 'home' %}">Not now</a>

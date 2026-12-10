@@ -4,7 +4,7 @@
 {% block title %}Users{% endblock %}
 
 {% block content %}
-<div class="page-head"><div><h1>Users</h1><p>Block accounts and assign roles. Blocked users are signed out at once and cannot log in or use the API.</p></div></div>
+<div class="page-head"><div><h1>Users</h1><p>Block accounts and assign roles. Blocked users are signed out at once and cannot log in or use the API. Organisational customers joined by confirming an address at their organisation's email domain.</p></div></div>
 
 <div class="sheet sheet-flush">
   {% url 'admin_users' as reset_url %}
@@ -12,12 +12,12 @@
   {% if page_obj.object_list %}
   <div class="table-wrap">
     <table class="data">
-      <thead><tr><th>User</th><th>Role</th><th>Account</th><th class="num">Requests</th><th>Joined</th><th>Last login</th><th></th></tr></thead>
+      <thead><tr><th>User</th><th>Customer type</th><th>Account</th><th class="num">Requests</th><th>Joined</th><th>Last login</th><th></th></tr></thead>
       <tbody>
       {% for account in page_obj %}
         <tr>
           <td><strong>{{ account.username }}</strong><br><span class="subtle">{{ account.email|default:"No email" }}</span></td>
-          <td>{% if account.profile.role == "ADMIN" %}Administrator{% else %}Student{% endif %}</td>
+          <td>{% if account.profile.role == "ADMIN" %}Administrator{% elif account.profile.organization %}Member of {{ account.profile.organization.name }}{% else %}Regular customer{% endif %}</td>
           <td><span class="status status-{{ account.profile.account_status|status_tone }}">{{ account.profile.get_account_status_display }}</span></td>
           <td class="num">{{ account.request_count }}</td>
           <td class="nowrap">{{ account.date_joined|date:"j M Y" }}</td>
@@ -34,9 +34,12 @@
                   <button type="submit" name="action" value="unblock" class="btn btn-sm">Unblock</button>
                 {% endif %}
                 {% if account.profile.role == "ADMIN" %}
-                  <button type="submit" name="action" value="make_user" class="btn btn-sm">Make student</button>
+                  <button type="submit" name="action" value="make_user" class="btn btn-sm">Make customer</button>
                 {% else %}
                   <button type="submit" name="action" value="make_admin" class="btn btn-sm">Make administrator</button>
+                {% endif %}
+                {% if account.profile.organization %}
+                  <button type="submit" name="action" value="remove_organization" class="btn btn-sm btn-quiet">Remove from organisation</button>
                 {% endif %}
               </form>
             {% endif %}

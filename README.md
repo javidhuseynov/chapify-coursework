@@ -10,6 +10,12 @@ printer, chooses which pages to print and the print settings, or a digital copy 
 the calculated price, pays through a payment gateway and follows the print job until it is
 printed. Administrators monitor the print queue, scans, payments, printers and the audit log.
 
+Chapify serves many sites in the Baltic states (Lithuania, Latvia, Estonia). **Public printers**
+(shopping centres, shops, stations) can be used by every customer. **Organisations** (universities,
+companies) have their own printers, used only by their members; a user becomes a member by
+confirming an email address at one of the organisation's domains (for example `@stud.vu.lt`).
+The user chooses the printer where the copies come out.
+
 The system consists of **three separate applications** that talk to each other only over HTTP:
 
 ```
@@ -30,7 +36,8 @@ The system consists of **three separate applications** that talk to each other o
    └────────────────────────────────────────────┘
 ```
 
-- **Chapify** (`chapify/`, `printing/`): Python 3.12+, Django 6.1, Django REST Framework, SQLite;
+- **Chapify** (`chapify/`, `printing/`): Python 3.12+, Django 6.1, Django REST Framework, SQLite
+  (PostgreSQL optional, see below);
   own CSS/JS (no CDN); OpenAPI 3 schema with Swagger UI at `/api/docs/`.
 - **Chapify Pay** (`gateway_service/`): separate Django project with its own database, playing an
   external payment provider: checkout sessions, hosted card page (test cards only), signed
@@ -118,12 +125,34 @@ python manage.py test
 `git status` must show no local changes before pulling. Do **not** run `makemigrations` during
 normal setup: migrations are part of the repository.
 
+### Optional: PostgreSQL instead of SQLite
+
+SQLite needs no installation and is the default. To use PostgreSQL (for example on a server):
+install PostgreSQL, create a database and a user, then
+
+```bat
+pip install -r requirements-postgres.txt
+notepad .env
+python manage.py migrate
+```
+
+and in `.env` set `CHAPIFY_DATABASE_URL=postgresql://chapify:<your-db-password>@localhost:5432/chapify`.
+Remove the line (or leave it empty) to return to SQLite. CI runs the whole test suite on both.
+
+### Organisation confirmation emails
+
+Joining an organisation needs a link sent by email. Without SMTP settings the email is printed
+in the Chapify server window: copy the link from there into the browser. For real emails set
+`CHAPIFY_EMAIL_HOST` and the other `CHAPIFY_EMAIL_*` values in `.env`.
+
 ---
 
 ## 2. Demonstration walkthrough
 
 Optional: fill the database first with `python manage.py seed_demo --password <choose-a-password>`
-(demo accounts `demo_admin`, `demo_student`, `demo_student2` and requests in every state).
+(7 organisations, 16 printers in Lithuania, Latvia and Estonia, demo accounts `demo_admin`,
+`demo_student` (Vilnius University member), `demo_student2` (regular customer), `demo_worker`
+(company employee) and requests in every state).
 
 1. As the administrator, open **Printers**, press **Connect a print station** next to *Library
    Printer 1* and start the print station with the key (see above). Its window shows *Ready*.
@@ -221,7 +250,12 @@ tests: [docs/TRACEABILITY.md](docs/TRACEABILITY.md).
 
 ## 5. Roles and administration
 
-- **User**: own requests only (other users' requests return HTTP 404).
+- **Regular customer**: own requests only (other users' requests return HTTP 404); uses public
+  printers.
+- **Organisational customer**: as above, and also the printers of their organisation. Membership
+  requires opening a signed link emailed to an address at one of the organisation's domains
+  (valid 72 hours, only for the same account and address); a user can leave, an administrator
+  can remove a member, and deactivating the organisation stops access to its printers.
 - **Administrator**: `Profile.role = ADMIN`. Accounts created with `createsuperuser` get this role
   automatically; others are promoted on the **Users** page. Used for the admin pages and the
   `/api/admin/*` endpoints. (The Django admin site itself also needs Django's *staff status*.)
@@ -235,8 +269,9 @@ Administrator pages (side menu):
 |---|---|
 | Overview | Counters, print queue, *Print next job*, *Print again* for failed jobs, printers, recent activity |
 | Requests | All requests from all users, searchable and filterable |
-| Printers | Add printers; connect a print station (key shown once), see its connection, paper and toner; set Available / Offline / Error for printers without a station |
-| Users | Search accounts, block/unblock, make administrator/student (not your own account) |
+| Printers | Add printers with country, city and owner (public or an organisation), filter by country and owner; connect a print station (key shown once), see its connection, paper and toner; set Available / Offline / Error for printers without a station |
+| Users | Search accounts, filter by organisation, block/unblock, make administrator/customer, remove from organisation (not your own account) |
+| Organisations | Add universities and companies with their email domains, edit domains, activate/deactivate; members and printers per organisation |
 | Payments | All payment attempts with status, payment reference and gateway transaction |
 | Audit log | Every recorded event, filterable by type |
 | Reports | Totals by status, printed pages and confirmed revenue |

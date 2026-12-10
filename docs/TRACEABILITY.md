@@ -31,6 +31,8 @@ Links every functional (FR) and non-functional (NFR) requirement from the thesis
 | FR-15 | Document preview before upload and during settings | Upload page: browser's PDF viewer on a local `blob:` copy (`app.js`), nothing uploaded; settings pages: `views.document_preview` (owner only, framed by Chapify only) | `test_scanning_and_pages.DocumentPreviewTests.*`, CI screenshots `desktop-10-upload-preview`, `desktop-11-settings` | Met |
 | FR-16 | Scan paper documents at a printer (copy / scan to digital) | `ScanRequest`, `services.create_scan_request` / `attach_scan`, printer API `scans/` and `scans/<id>/upload/`, print station scanner (`device.scan`, `Station.scan`, window panel); scan fee in `pricing.calculate_request_price` | `test_scanning_and_pages.ScanRequestTests.*`, `…StationScanApiTests.*`, `test_print_station.PrintStationProgramTests.test_station_scans_for_the_waiting_student`, `print_station.tests.test_device.ScannerTests.*` | Met (simulated scanner: a PDF file stands for the paper) |
 | FR-17 | Output choice for scans: digital copy, printed copies or both | `PrintRequest.output`, `services.digital_copy` (selected pages only), `views.download_digital_copy`, `/api/requests/<id>/digital-copy/`; digital-only requests complete on payment; files kept for the retention period | `test_scanning_and_pages.DigitalCopyTests.*`, `…ScanApiTests.test_scan_and_order_a_digital_copy_through_the_api` | Met |
+| FR-18 | Organisations and customer types (regular / organisational) | `Organization`, `OrganizationDomain`, `Profile.organization`; `organizations.organization_for_email`, signed membership link (`membership_token`, `confirm_membership`), leave/remove; admin page `admin_organizations` | `test_organizations.MembershipTests.*`, `…AdminOrganizationTests.*`, `…DomainTests.*` | Met (confirmation email printed to the console unless SMTP is configured) |
+| FR-19 | Multi-site printers: country, city, public or organisation printer; user chooses the printer | `Printer.country/city/organization`, `PrintRequest.printer`, `organizations.printers_for`, `services.check_printer`, routing in `_queue_print_job` / `_claimable_jobs`; `GET /api/printers/`; scans limited to usable printers | `test_organizations.PrinterAccessTests.*`, `…JobRoutingTests.*`, `…ScanAccessTests.*`, `…BalticDemoDataTests.*` | Met (simulated printers) |
 
 ## Non-functional requirements
 
@@ -69,6 +71,8 @@ Links every functional (FR) and non-functional (NFR) requirement from the thesis
 | Malicious or fake uploads | PDF signature, parser, size and page limits | `test_documents.InspectDocumentTests.*` |
 | Documents kept longer than needed | Deletion on completion/cancel, retention command (also expires scans and old digital copies) | `test_printing_and_retention.RetentionTests.*`, `test_scanning_and_pages.DigitalCopyTests.test_retention_deletes_digital_copies_after_the_retention_period`, `…ScanRequestTests.test_retention_expires_scans_nobody_did` |
 | Another user's document shown in a preview or framed by a foreign site | Owner-only preview view; `X-Frame-Options: SAMEORIGIN` and `frame-ancestors 'self'` on the preview only; pages allow frames from Chapify and local `blob:` copies only | `test_scanning_and_pages.DocumentPreviewTests.*` |
+| Joining an organisation with someone else's address | Membership only after opening a signed, expiring link sent to the address; bound to the account and the address | `test_organizations.MembershipTests.test_registration_with_an_organisation_address_needs_the_emailed_link`, `…test_link_only_works_for_its_own_account_and_address`, `…test_link_expires` |
+| Using another organisation's printers | Server-side check on web, API and scans; station of an organisation's printer takes only its members' jobs | `test_organizations.PrinterAccessTests.*`, `…JobRoutingTests.test_organisation_printer_does_not_take_other_peoples_unassigned_jobs`, `…ScanAccessTests.*` |
 | Scan delivered to the wrong person | Only the station of the chosen printer can upload, only while the scan is waiting, once; the document belongs to the scan's owner | `test_scanning_and_pages.StationScanApiTests.*` |
 | Digital copy taken without paying | Download only for the owner, only after confirmed payment, only while the file is kept; audited | `test_scanning_and_pages.DigitalCopyTests.test_no_download_before_payment_or_for_others` |
 | Misleading checkout | Gateway refuses line items that do not add up to the amount | `checkout.tests.test_gateway.MerchantApiTests.test_line_items_must_add_up_and_be_well_formed` |
@@ -91,5 +95,9 @@ Links every functional (FR) and non-functional (NFR) requirement from the thesis
   paper. Scans are PDF only (no image formats) and limited to 5 MB like uploads.
 - The previews use the browser's built-in PDF viewer; a browser without one offers the file for
   download instead (Chapify still works, only without the inline preview).
-- SQLite is used; login lockout counters are kept in memory and reset when the server restarts.
+- SQLite is used by default (PostgreSQL is supported and tested in CI); login lockout counters
+  are kept in memory and reset when the server restarts.
+- Organisation membership proves that the user could read email at the address when joining.
+  It is not withdrawn automatically when someone leaves the organisation (an administrator removes
+  the member or the domain); prices are the same for all customers and in all three countries.
 - Availability, performance and scalability (NFR-04, NFR-06, NFR-08) were not measured.

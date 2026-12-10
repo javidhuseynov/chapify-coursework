@@ -67,7 +67,8 @@ class TrustedPricingTests(ChapifyTestCase):
         # A manipulated form claiming 1 page does not change the price.
         self.client.post(
             reverse("print_settings", args=[document.id]),
-            {"document_pages": 1, "copies": 1, "color_mode": "BW", "paper_format": "A4", "duplex_mode": "ONE_SIDED"},
+            {"document_pages": 1, "copies": 1, "color_mode": "BW", "paper_format": "A4", "duplex_mode": "ONE_SIDED",
+             "printer": self.printer_id()},
         )
         print_request = PrintRequest.objects.get(document=document)
         self.assertEqual(print_request.document_pages, 3)

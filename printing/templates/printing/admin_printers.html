@@ -4,18 +4,48 @@
 {% block title %}Printers{% endblock %}
 
 {% block content %}
-<div class="page-head"><div><h1>Printers</h1><p>Only available printers receive jobs. A printer connected to a print station reports its own status; the others are driven by the built-in simulator.</p></div></div>
+<div class="page-head"><div><h1>Printers</h1><p>Only available printers receive jobs. Public printers can be used by every customer; an organisation's printers only by its confirmed members. A printer connected to a print station reports its own status; the others are driven by the built-in simulator.</p></div></div>
 
-<div class="grid grid-main-side">
+<form method="get" class="filters">
+  <div class="field">
+    <label for="filter-country">Country</label>
+    <select id="filter-country" name="country">
+      <option value="">All countries</option>
+      {% for value, label in countries %}<option value="{{ value }}" {% if selected_country == value %}selected{% endif %}>{{ label }}</option>{% endfor %}
+    </select>
+  </div>
+  <div class="field">
+    <label for="filter-owner">Who can use it</label>
+    <select id="filter-owner" name="owner">
+      <option value="">All printers</option>
+      <option value="public" {% if selected_owner == "public" %}selected{% endif %}>Public printers</option>
+      {% for organization in organizations %}<option value="{{ organization.pk }}" {% if selected_owner == organization.pk|stringformat:"s" %}selected{% endif %}>{{ organization.name }}</option>{% endfor %}
+    </select>
+  </div>
+  <div class="btn-row"><button type="submit" class="btn">Filter</button>{% if selected_country or selected_owner %}<a class="btn btn-quiet" href="{% url 'admin_printers' %}">Clear</a>{% endif %}</div>
+</form>
+
+<div>
   <section class="sheet sheet-flush">
     {% if printers %}
     <div class="table-wrap">
       <table class="data">
-        <thead><tr><th>Printer</th><th>Status</th><th>Print station</th><th class="num">Jobs</th><th>Actions</th></tr></thead>
+        <thead><tr><th>Printer</th><th>Used by</th><th>Status</th><th>Print station</th><th class="num">Jobs</th><th>Actions</th></tr></thead>
         <tbody>
         {% for printer in printers %}
           <tr>
-            <td><strong>{{ printer.printer_name }}</strong><br><span class="subtle">{{ printer.location }}</span></td>
+            <td><strong>{{ printer.printer_name }}</strong><br><span class="subtle">{{ printer.location }}</span><br><span class="small subtle">{{ printer.place }}</span></td>
+            <td>
+              <form method="post" action="{% url 'admin_printer_owner' printer.pk %}" class="btn-row">
+                {% csrf_token %}
+                <label class="visually-hidden" for="owner-{{ printer.pk }}">Who can use {{ printer.printer_name }}</label>
+                <select id="owner-{{ printer.pk }}" name="organization" class="select-wide">
+                  <option value="">Everyone (public)</option>
+                  {% for organization in organizations %}<option value="{{ organization.pk }}" {% if printer.organization_id == organization.pk %}selected{% endif %}>{{ organization.name }}</option>{% endfor %}
+                </select>
+                <button type="submit" class="btn btn-sm">Save</button>
+              </form>
+            </td>
             <td><span class="status status-{{ printer.printer_status|status_tone }}">{{ printer.get_printer_status_display }}</span></td>
             <td>
               {% if printer.has_station %}
@@ -61,20 +91,27 @@
       </table>
     </div>
     {% else %}
-    <div class="empty"><h3>No printers yet</h3><p>Add the first printer to start printing.</p></div>
+    <div class="empty"><h3>No printers {% if selected_country or selected_owner %}match the filter{% else %}yet{% endif %}</h3><p>Add a printer to start printing.</p></div>
     {% endif %}
   </section>
 
+  <div class="grid grid-2 section">
   <section class="sheet">
     <h2>Add a printer</h2>
     <form method="post">
       {% csrf_token %}
-      <div class="field"><label for="printer_name">Name</label><input type="text" id="printer_name" name="printer_name" maxlength="100" required></div>
-      <div class="field"><label for="location">Location</label><input type="text" id="location" name="location" maxlength="150" required placeholder="For example: Library, ground floor"></div>
+      {% for field in add_form %}
+      <div class="field"><label for="{{ field.id_for_label }}">{{ field.label }}</label>{{ field }}</div>
+      {% endfor %}
       <button type="submit" class="btn btn-primary">Add printer</button>
     </form>
+  </section>
+  <section class="sheet">
+    <h3>Public and organisation printers</h3>
+    <p class="small muted">A public printer (shopping centre, shop, station) can be used by every customer. A printer reserved for an organisation can be used only by its confirmed members; change this in the <strong>Used by</strong> column.</p>
     <h3 class="sheet-subhead">Print stations</h3>
     <p class="small muted">A print station is the separate program that runs next to a printer. It asks Chapify for jobs, downloads each document, prints it and reports the result. It also runs the printer's scanner: students can scan paper documents only at printers with a print station. Use <strong>Connect a print station</strong> to get its key.</p>
   </section>
+  </div>
 </div>
 {% endblock %}

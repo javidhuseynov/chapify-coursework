@@ -1,6 +1,8 @@
 from django.contrib import admin
 
 from .models import (
+    Organization,
+    OrganizationDomain,
     Profile,
     Document,
     PrintSettings,
@@ -14,10 +16,23 @@ from .models import (
 )
 
 
+class OrganizationDomainInline(admin.TabularInline):
+    model = OrganizationDomain
+    extra = 1
+
+
+@admin.register(Organization)
+class OrganizationAdmin(admin.ModelAdmin):
+    list_display = ("name", "kind", "country", "city", "is_active")
+    list_filter = ("kind", "country", "is_active")
+    search_fields = ("name", "domains__domain")
+    inlines = [OrganizationDomainInline]
+
+
 @admin.register(Profile)
 class ProfileAdmin(admin.ModelAdmin):
-    list_display = ("user", "role", "account_status")
-    list_filter = ("role", "account_status")
+    list_display = ("user", "role", "account_status", "organization")
+    list_filter = ("role", "account_status", "organization")
     search_fields = ("user__username", "user__email")
 
 
@@ -51,8 +66,8 @@ class PaymentTransactionAdmin(admin.ModelAdmin):
 
 @admin.register(Printer)
 class PrinterAdmin(admin.ModelAdmin):
-    list_display = ("printer_name", "location", "printer_status")
-    list_filter = ("printer_status", "location")
+    list_display = ("printer_name", "location", "city", "country", "organization", "printer_status")
+    list_filter = ("printer_status", "country", "organization")
     search_fields = ("printer_name", "location")
 
 

@@ -55,11 +55,11 @@
       {% if print_job %}
         <table class="kv">
           <tr><th>Status</th><td><span class="status status-{{ print_job.job_status|status_tone }}">{{ print_job.get_job_status_display }}</span></td></tr>
-          <tr><th>Printer</th><td>{% if print_job.printer %}{{ print_job.printer.printer_name }}<br><span class="subtle">{{ print_job.printer.location }}</span>{% else %}Waiting for a free printer{% endif %}</td></tr>
+          <tr><th>Printer</th><td>{% if print_job.printer %}{{ print_job.printer.printer_name }}<br><span class="subtle">{{ print_job.printer.location }}, {{ print_job.printer.place }}</span>{% else %}Waiting for a free printer{% endif %}</td></tr>
           {% if print_job.failure_reason %}<tr><th>Problem</th><td>{{ print_job.failure_reason }}</td></tr>{% endif %}
         </table>
       {% else %}
-        <p class="small muted">A print job is created after your payment is confirmed.</p>
+        <p class="small muted">A print job is created after your payment is confirmed.{% if print_request.printer %} Collect your copies at <strong>{{ print_request.printer.printer_name }}</strong>, {{ print_request.printer.location }}, {{ print_request.printer.place }}.{% endif %}</p>
       {% endif %}
       <p class="small subtle">{{ page_selection|capfirst }}{% if print_request.settings.copies > 1 %}, {{ print_request.settings.copies }} copies{% endif %}.</p>
     </section>

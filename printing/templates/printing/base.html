@@ -19,7 +19,7 @@
     {% include nav_template %}
     <div class="sidebar-footer">
       <span class="who">{{ user.get_username }}</span>
-      <span class="role">{% if is_chapify_admin %}Administrator{% else %}Student account{% endif %}</span>
+      <span class="role">{% if is_chapify_admin %}Administrator{% else %}{{ customer_type }}{% endif %}</span>
       <form method="post" action="{% url 'logout' %}">{% csrf_token %}<button type="submit" class="btn btn-sm btn-quiet">Log out</button></form>
     </div>
   </aside>

@@ -1,0 +1,3 @@
+# Optional: only needed when CHAPIFY_DATABASE_URL points to PostgreSQL.
+-r requirements.txt
+psycopg[binary]>=3.2,<4

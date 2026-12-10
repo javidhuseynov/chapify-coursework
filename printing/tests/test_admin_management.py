@@ -125,8 +125,12 @@ class PrinterManagementTests(ChapifyTestCase):
         self.client.force_login(self.admin)
 
     def test_add_printer(self):
-        self.client.post(reverse("admin_printers"), {"printer_name": "Lab Printer", "location": "Room 101"})
-        self.assertTrue(Printer.objects.filter(printer_name="Lab Printer", location="Room 101").exists())
+        self.client.post(
+            reverse("admin_printers"),
+            {"printer_name": "Lab Printer", "location": "Room 101", "country": "LV", "city": "Riga"},
+        )
+        printer = Printer.objects.get(printer_name="Lab Printer", location="Room 101")
+        self.assertEqual((printer.country, printer.city, printer.organization), ("LV", "Riga", None))
 
     def test_add_printer_requires_fields(self):
         response = self.client.post(reverse("admin_printers"), {"printer_name": " ", "location": ""}, follow=True)

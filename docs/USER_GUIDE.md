@@ -23,6 +23,20 @@ username from that computer, even with the correct password. Wait and try again.
 
 Your session ends when you close the browser or after 8 hours. Use **Log out** (bottom of the side menu, or under **Menu** on a phone) on shared computers.
 
+## 1a. Public printers and your organisation's printers
+
+Chapify printers stand in shopping centres, shops, stations, universities and companies in
+Lithuania, Latvia and Estonia.
+
+- Everyone can use the **public printers**.
+- If you study or work at an organisation that uses Chapify, register with your organisation
+  email address (for example `name@stud.vu.lt`). Chapify sends a confirmation link to that
+  address; open it while logged in and you can also use your organisation's printers. If you
+  registered with another address, the **Account** page shows the status of your membership and
+  a **Send confirmation link** button when your address belongs to an organisation.
+- The **Account** page shows whether you are a regular or organisational customer and lets you
+  leave the organisation.
+
 ## 2. Upload a document
 
 1. Choose **Print a document**. The steps *Document, Settings, Pay, Print* are shown at the top.
@@ -48,6 +62,9 @@ document" for a renamed photo).
 Chapify shows the number of pages it counted in your PDF (you cannot change it) and shows the
 document next to the settings. Choose:
 
+- **Printer**: where you will collect the copies. The list is grouped by city and country and
+  shows public printers and your organisation's printers; a printer that is busy or offline is
+  marked, and your job waits for it. Chapify suggests the printer you used last.
 - **Pages**: **All pages**, or **Only these pages** and type page numbers and ranges separated by
   commas, for example `1-3, 5, 8-10`. Use the page numbers shown in the document viewer. Pages are
   printed in document order, each once; under the box Chapify says how many pages you selected or

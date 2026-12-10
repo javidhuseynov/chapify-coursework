@@ -61,6 +61,7 @@ class PrintRequestSerializer(serializers.ModelSerializer):
             "settings",
             "status",
             "output",
+            "printer",
             "document_pages",
             "scan_fee",
             "total_price",
@@ -90,12 +91,22 @@ class PaymentTransactionSerializer(serializers.ModelSerializer):
 
 
 class PrinterSerializer(serializers.ModelSerializer):
+    organization = serializers.SerializerMethodField(
+        help_text="Name of the organisation whose members may use the printer; null for a public printer."
+    )
+
+    def get_organization(self, obj) -> str | None:
+        return obj.organization.name if obj.organization_id else None
+
     class Meta:
         model = Printer
         fields = [
             "id",
             "printer_name",
             "location",
+            "city",
+            "country",
+            "organization",
             "printer_status",
         ]
 
@@ -156,6 +167,13 @@ class CreatePrintRequestSerializer(serializers.Serializer):
     output = serializers.ChoiceField(
         choices=PrintRequest.OUTPUT_CHOICES, required=False, default=PrintRequest.OUTPUT_PRINT,
         help_text="DIGITAL and PRINT_AND_DIGITAL are only possible for scanned documents.",
+    )
+    printer = serializers.IntegerField(
+        required=False, min_value=1,
+        help_text=(
+            "Id of the printer for the printed copies (see GET /api/printers/). Omitted: any printer "
+            "you may use (for a scan: the printer that scanned it)."
+        ),
     )
 
     page_count = None
