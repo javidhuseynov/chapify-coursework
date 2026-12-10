@@ -92,6 +92,34 @@ class MerchantApiTests(GatewayTestCase):
         ):
             self.assertEqual(self.create(**overrides).status_code, 400, overrides)
 
+    def test_line_items_are_stored_and_shown_to_the_payer(self):
+        items = [{"label": "Scanning, 4 pages", "amount": "0.20"}, {"label": "Printing, 4 pages x 1 copy", "amount": "0.40"}]
+        data = self.new_session(amount="0.60", line_items=items)
+        self.assertEqual(data["line_items"], items)
+
+        page = self.client.get(f"/pay/{data['id']}/")
+        self.assertContains(page, "Scanning, 4 pages")
+        self.assertContains(page, "Printing, 4 pages x 1 copy")
+        self.assertContains(page, '<td class="num">0.60 EUR</td>', html=False)
+
+    def test_line_items_are_optional(self):
+        data = self.new_session()
+        self.assertEqual(data["line_items"], [])
+        self.assertNotContains(self.client.get(f"/pay/{data['id']}/"), 'class="items"')
+
+    def test_line_items_must_add_up_and_be_well_formed(self):
+        for items in (
+            [{"label": "Printing", "amount": "3.00"}],  # adds up to 3.00, not 4.00
+            [{"label": "", "amount": "4.00"}],
+            [{"label": "Printing", "amount": "-1.00"}, {"label": "Scan", "amount": "5.00"}],
+            [{"label": "Printing", "amount": "abc"}],
+            ["Printing"],
+            {"label": "Printing", "amount": "4.00"},
+            [{"label": "x", "amount": "0.40"}] * 11,
+        ):
+            response = self.create(line_items=items)
+            self.assertEqual(response.status_code, 400, items)
+
     def test_same_open_session_is_returned_for_the_same_reference(self):
         first = self.new_session()
         second = self.create()

@@ -6,6 +6,12 @@
 <p class="merchant">Pay {{ merchant }}</p>
 <p class="amount">{{ session.amount }} <span>{{ session.currency }}</span></p>
 <p class="desc">{{ session.description }}</p>
+{% if session.line_items %}
+<table class="items" aria-label="What you pay for">
+  {% for item in session.line_items %}<tr><td>{{ item.label }}</td><td class="num">{{ item.amount }}</td></tr>{% endfor %}
+  <tr class="total"><td>Total</td><td class="num">{{ session.amount }} {{ session.currency }}</td></tr>
+</table>
+{% endif %}
 
 {% if form.non_field_errors %}<div class="alert">{{ form.non_field_errors|join:" " }}</div>{% endif %}
 

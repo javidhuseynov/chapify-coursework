@@ -4,7 +4,7 @@ from django.conf import settings
 from django.db import models
 from django.utils import timezone
 
-from .pricing import calculate_total_price
+from .pricing import calculate_request_price
 
 class Profile(models.Model):
     ROLE_USER = "USER"
@@ -48,8 +48,18 @@ class Document(models.Model):
         (STATUS_INVALID, "Invalid"),
     ]
 
+    SOURCE_UPLOAD = "UPLOAD"
+    SOURCE_SCAN = "SCAN"
+
+    SOURCE_CHOICES = [
+        (SOURCE_UPLOAD, "Uploaded PDF"),
+        (SOURCE_SCAN, "Scanned paper document"),
+    ]
+
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
     file = models.FileField(upload_to="documents/")
+    # Uploaded by the user, or scanned at a printer (see ScanRequest).
+    source = models.CharField(max_length=10, choices=SOURCE_CHOICES, default=SOURCE_UPLOAD)
     file_name = models.CharField(max_length=255)
     file_type = models.CharField(max_length=20)
     file_size = models.PositiveIntegerField()
@@ -63,6 +73,10 @@ class Document(models.Model):
         default=STATUS_PENDING
     )
     temporary_storage_path = models.CharField(max_length=500, blank=True)
+
+    @property
+    def is_scan(self):
+        return self.source == self.SOURCE_SCAN
 
     def has_file(self):
         return bool(self.file) and self.file.storage.exists(self.file.name)
@@ -109,9 +123,12 @@ class PrintSettings(models.Model):
     color_mode = models.CharField(max_length=10, choices=COLOR_CHOICES, default=COLOR_BW)
     paper_format = models.CharField(max_length=5, choices=PAPER_CHOICES, default=PAPER_A4)
     duplex_mode = models.CharField(max_length=20, choices=DUPLEX_CHOICES, default=DUPLEX_ONE_SIDED)
+    # Pages to print, normalised by printing.page_ranges ("1-3,5"); empty = all pages.
+    page_range = models.CharField(max_length=200, blank=True, default="")
 
     def __str__(self):
-        return f"{self.copies} copies, {self.color_mode}, {self.paper_format}, {self.duplex_mode}"
+        pages = f", pages {self.page_range}" if self.page_range else ""
+        return f"{self.copies} copies, {self.color_mode}, {self.paper_format}, {self.duplex_mode}{pages}"
 
 
 class PrintRequest(models.Model):
@@ -139,11 +156,28 @@ class PrintRequest(models.Model):
         (STATUS_FAILED, "Failed"),
     ]
 
+    # What the user gets. A digital copy is only offered for scanned documents
+    # (an uploaded PDF already is one).
+    OUTPUT_PRINT = "PRINT"
+    OUTPUT_DIGITAL = "DIGITAL"
+    OUTPUT_PRINT_AND_DIGITAL = "PRINT_AND_DIGITAL"
+
+    OUTPUT_CHOICES = [
+        (OUTPUT_PRINT, "Printed copies"),
+        (OUTPUT_DIGITAL, "Digital copy (PDF)"),
+        (OUTPUT_PRINT_AND_DIGITAL, "Printed copies and a digital copy"),
+    ]
+
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
     document = models.ForeignKey(Document, on_delete=models.CASCADE)
     settings = models.ForeignKey(PrintSettings, on_delete=models.CASCADE)
     status = models.CharField(max_length=30, choices=STATUS_CHOICES, default=STATUS_CREATED)
+    output = models.CharField(max_length=20, choices=OUTPUT_CHOICES, default=OUTPUT_PRINT)
+    # Number of SELECTED pages (settings.page_range), counted by the server.
+    # The whole document has document.page_count pages.
     document_pages = models.PositiveIntegerField(default=1)
+    # Part of total_price paid for scanning (0 for uploaded documents).
+    scan_fee = models.DecimalField(max_digits=8, decimal_places=2, default=0)
     total_price = models.DecimalField(max_digits=8, decimal_places=2, default=0.00)
     created_at = models.DateTimeField(default=timezone.now)
     updated_at = models.DateTimeField(auto_now=True)
@@ -153,17 +187,44 @@ class PrintRequest(models.Model):
     # Final states: the uploaded file is deleted when one of them is reached.
     TERMINAL_STATUSES = (STATUS_CANCELLED, STATUS_COMPLETED, STATUS_FAILED)
 
+    # Paid requests whose digital copy may be downloaded (while the file is kept).
+    DIGITAL_COPY_STATUSES = (STATUS_PAYMENT_CONFIRMED, STATUS_COMPLETED, STATUS_FAILED)
+
     @property
     def is_open(self):
         return self.status in self.OPEN_STATUSES
 
+    @property
+    def prints_copies(self):
+        return self.output in (self.OUTPUT_PRINT, self.OUTPUT_PRINT_AND_DIGITAL)
+
+    @property
+    def has_digital_copy(self):
+        return self.output in (self.OUTPUT_DIGITAL, self.OUTPUT_PRINT_AND_DIGITAL)
+
+    @property
+    def print_fee(self):
+        return self.total_price - self.scan_fee
+
+    @property
+    def digital_copy_available(self):
+        return (
+            self.has_digital_copy
+            and self.status in self.DIGITAL_COPY_STATUSES
+            and self.document.has_file()
+        )
+
     def calculate_price(self):
-        self.total_price = calculate_total_price(
-            document_pages=self.document_pages,
+        """Set scan_fee and total_price from the settings and the document."""
+        scanned_pages = self.document.page_count if self.document.is_scan else 0
+        self.scan_fee, _, self.total_price = calculate_request_price(
+            selected_pages=self.document_pages,
             copies=self.settings.copies,
             color_mode=self.settings.color_mode,
             paper_format=self.settings.paper_format,
             duplex_mode=self.settings.duplex_mode,
+            scanned_pages=scanned_pages or 0,
+            print_copies=self.prints_copies,
         )
         return self.total_price
 
@@ -285,6 +346,48 @@ class PrintJob(models.Model):
         return f"Print job for request #{self.print_request.id}: {self.job_status}"
 
 
+class ScanRequest(models.Model):
+    """A student wants to scan a paper document at a printer.
+
+    The student chooses the printer and puts the paper on its scanner; the
+    print station of that printer scans it and uploads the result, which
+    becomes a Document (source SCAN). From there the normal workflow
+    continues: settings (digital copy and/or printed copies), price, payment.
+    """
+
+    STATUS_WAITING = "WAITING"
+    STATUS_SCANNED = "SCANNED"
+    STATUS_CANCELLED = "CANCELLED"
+    STATUS_EXPIRED = "EXPIRED"
+
+    STATUS_CHOICES = [
+        (STATUS_WAITING, "Waiting for the scan"),
+        (STATUS_SCANNED, "Scanned"),
+        (STATUS_CANCELLED, "Cancelled"),
+        (STATUS_EXPIRED, "Expired"),
+    ]
+
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="scan_requests")
+    printer = models.ForeignKey(Printer, on_delete=models.SET_NULL, null=True, related_name="scan_requests")
+    status = models.CharField(max_length=10, choices=STATUS_CHOICES, default=STATUS_WAITING, db_index=True)
+    document = models.OneToOneField(
+        Document, on_delete=models.SET_NULL, null=True, blank=True, related_name="scan_request"
+    )
+    created_at = models.DateTimeField(default=timezone.now)
+    scanned_at = models.DateTimeField(null=True, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    @property
+    def is_waiting(self):
+        return self.status == self.STATUS_WAITING
+
+    def __str__(self):
+        return f"Scan #{self.pk} for {self.user.username} at {self.printer}: {self.status}"
+
+
 class AuditLog(models.Model):
     EVENT_LOGIN_SUCCESS = "LOGIN_SUCCESS"
     EVENT_LOGIN_FAILED = "LOGIN_FAILED"
@@ -308,6 +411,10 @@ class AuditLog(models.Model):
     EVENT_API_TOKEN_CREATED = "API_TOKEN_CREATED"
     EVENT_API_TOKEN_REVOKED = "API_TOKEN_REVOKED"
     EVENT_PRINT_STATION = "PRINT_STATION"
+    EVENT_SCAN_REQUESTED = "SCAN_REQUESTED"
+    EVENT_DOCUMENT_SCANNED = "DOCUMENT_SCANNED"
+    EVENT_SCAN_CANCELLED = "SCAN_CANCELLED"
+    EVENT_DIGITAL_COPY_DOWNLOADED = "DIGITAL_COPY_DOWNLOADED"
 
     EVENT_CHOICES = [
         (EVENT_LOGIN_SUCCESS, "Login success"),
@@ -332,6 +439,10 @@ class AuditLog(models.Model):
         (EVENT_API_TOKEN_CREATED, "API token created"),
         (EVENT_API_TOKEN_REVOKED, "API token revoked"),
         (EVENT_PRINT_STATION, "Print station event"),
+        (EVENT_SCAN_REQUESTED, "Scan requested"),
+        (EVENT_DOCUMENT_SCANNED, "Document scanned"),
+        (EVENT_SCAN_CANCELLED, "Scan cancelled or expired"),
+        (EVENT_DIGITAL_COPY_DOWNLOADED, "Digital copy downloaded"),
     ]
 
     user = models.ForeignKey(

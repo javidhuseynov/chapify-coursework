@@ -7,7 +7,7 @@
 <div class="page-head">
   <div>
     <h1>Print a document</h1>
-    <p>Choose the PDF you want to print. You will see the price before paying.</p>
+    <p>Choose the PDF you want to print. You can look through it before you upload, and you will see the price before paying.</p>
   </div>
 </div>
 
@@ -21,6 +21,17 @@
       <span class="dz-file" data-file-name aria-live="polite"></span>
     </label>
     {{ form.file.errors }}
+    <p class="notice notice-error" data-file-problem hidden></p>
+
+    <section class="preview-panel" data-upload-preview hidden aria-labelledby="upload-preview-title">
+      <div class="preview-head">
+        <h3 id="upload-preview-title">Check your document</h3>
+        <button type="button" class="btn btn-quiet btn-sm" data-clear-file>Choose another file</button>
+      </div>
+      <iframe class="pdf-frame" title="Preview of the chosen PDF" data-preview-frame></iframe>
+      <p class="small subtle">This preview is shown by your browser; nothing is uploaded until you continue. The number of pages is counted on the server.</p>
+    </section>
+
     <div class="btn-row">
       <button type="submit" class="btn btn-primary btn-lg">Continue to settings</button>
     </div>
@@ -34,6 +45,9 @@
       <li>Your file is deleted as soon as it has been printed.</li>
     </ul>
     <a class="small" href="{% url 'help' %}">See prices</a>
+    <h3 class="sheet-subhead">Only have it on paper?</h3>
+    <p class="small muted">Scan it at a printer to get a digital copy, more printed copies, or both.</p>
+    <a class="btn btn-sm" href="{% url 'scan_start' %}">Scan a paper document</a>
   </aside>
 </div>
 {% endblock %}

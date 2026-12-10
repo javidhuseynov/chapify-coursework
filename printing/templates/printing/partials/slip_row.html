@@ -2,7 +2,7 @@
 <div class="slip slip-row"><span class="crop"></span>
   <div>
     <a class="stretched slip-title" href="{% url 'request_status' item.id %}">{{ item.document.file_name }}</a>
-    <div class="subtle small">Request #{{ item.id }}, {{ item.document_pages }} page{{ item.document_pages|pluralize }} × {{ item.settings.copies }}, {{ item.settings.get_color_mode_display|lower }}, {{ item.settings.paper_format }}</div>
+    <div class="subtle small">Request #{{ item.id }}, {% if item.document.is_scan %}scan, {% endif %}{% if item.output == "DIGITAL" %}digital copy, {{ item.document_pages }} page{{ item.document_pages|pluralize }}{% else %}{{ item.document_pages }} page{{ item.document_pages|pluralize }}{% if item.settings.page_range %} ({{ item.settings.page_range|page_list }}){% endif %} × {{ item.settings.copies }}, {{ item.settings.get_color_mode_display|lower }}, {{ item.settings.paper_format }}{% if item.output == "PRINT_AND_DIGITAL" %} + digital copy{% endif %}{% endif %}</div>
   </div>
   <span class="slip-row-price num">{{ item.total_price }} EUR</span>
   <span class="status status-{{ item.status|status_tone }}">{{ item.get_status_display }}</span>

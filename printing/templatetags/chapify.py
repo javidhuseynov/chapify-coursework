@@ -7,6 +7,9 @@ register = template.Library()
 # printers and accounts so the same word always looks the same.
 STATUS_TONES = {
     "AWAITING_PAYMENT": "wait",
+    "WAITING": "wait",
+    "SCANNED": "ok",
+    "EXPIRED": "neutral",
     "INITIATED": "wait",
     "QUEUED": "info",
     "IN_PROGRESS": "info",
@@ -48,3 +51,9 @@ def code_label(value):
     """PAYMENT_CONFIRMED -> Payment confirmed (for raw status codes in reports)."""
     text = str(value).replace("_", " ").strip().lower()
     return text[:1].upper() + text[1:]
+
+
+@register.filter
+def page_list(value):
+    """Stored page selection "1-3,5" -> "1-3, 5" for display."""
+    return str(value).replace(",", ", ")

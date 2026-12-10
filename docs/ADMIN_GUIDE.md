@@ -19,7 +19,7 @@ README (developer guide); this guide covers daily administration.
 
 | Section | Use |
 |---|---|
-| Counters | Waiting to print, printed today, failed jobs, paid today, open requests |
+| Counters | Waiting to print, printed today, failed jobs, paid today, open requests, scans waiting at printers |
 | Print queue | Jobs that are queued or printing, and which printer they use |
 | Print next job | Runs one step of the simulated print server (tick *Simulate a printer fault* to demonstrate a failure) |
 | Failed jobs | Failure reason and a **Print again** button |
@@ -27,7 +27,8 @@ README (developer guide); this guide covers daily administration.
 | Recent activity | The latest security and workflow events (full list: **Audit log**) |
 
 **Requests** lists every request from every user (search by request number, username or file
-name; filter by status). **Reports** summarises requests, payments and jobs by status, printed
+name; filter by status). Scanned documents are marked *Scan* with their output (printed copies,
+digital copy or both), and a page selection is shown under the page count (for example *p. 1-3, 5*). **Reports** summarises requests, payments and jobs by status, printed
 pages and the total confirmed amount.
 
 ### Processing the queue
@@ -87,6 +88,10 @@ automatically, or can be sent again with the action *Send the selected webhooks 
 - If a station stops sending heartbeats for 60 seconds, Chapify marks the printer *Offline* and
   fails the job it was printing (reason *Print station stopped responding*); use **Print again**.
 - Printers without a station: **Change status** to Available, Offline or Error by hand.
+- **Scanning**: only printers with a print station can scan (the station runs the scanner). The
+  **Print station** column shows *Scanner ready* or how many scans are waiting there. Students
+  choose the printer in Chapify; the scan is started at the station (its **Scanner** panel).
+  Printed copies of a scan are sent to the printer that scanned it when it is available.
 - Only *Available* printers receive jobs; jobs wait in the queue while no printer is available.
   *Busy* is set automatically while a printer is printing.
 
@@ -99,7 +104,8 @@ Recorded events include: registration, login, failed login (username and IP addr
 password), refused logins after too many attempts, logout, document upload and validation,
 request creation, update and cancellation, payment initiation, confirmation and rejection,
 refused (forged, expired or mismatching) payment notifications, print job creation and status
-changes, file deletion, account changes and printer changes.
+changes, scan requests, scanned documents (printer, pages, size), cancelled or expired scans,
+digital copy downloads, file deletion, account changes and printer changes.
 
 The latest events are on **Overview**; the full log, filterable by event type and searchable,
 is on **Audit log** (and in **Database admin → Audit logs**).
@@ -113,10 +119,10 @@ python manage.py cleanup_documents
 python manage.py cleanup_documents --dry-run
 ```
 
-It cancels requests not paid within 24 hours, deletes uploads that never became a request,
-deletes files of failed jobs older than 24 hours, and removes API tokens that expired or were
-revoked more than 30 days ago. The period is set by
-`CHAPIFY_DOCUMENT_RETENTION_HOURS` in `.env`.
+It cancels requests not paid within 24 hours, expires scans that were not done within 30 minutes,
+deletes uploads (and scans) that never became a request, deletes files of failed jobs and digital
+copies older than 24 hours, and removes API tokens that expired or were revoked more than 30 days
+ago. The periods are set by `CHAPIFY_DOCUMENT_RETENTION_HOURS` and `CHAPIFY_SCAN_WAIT_MINUTES` in `.env`.
 
 ## 8. Demonstration data
 

@@ -28,6 +28,7 @@
                   Waiting for the station to connect
                 {% endif %}
                 <br><span class="small subtle">Key {{ printer.station_key_prefix }}…{% if printer.station_info %} · {{ printer.station_info }}{% endif %}</span>
+                <br><span class="small subtle">Scanner{% if printer.waiting_scan_count %}: {{ printer.waiting_scan_count }} scan{{ printer.waiting_scan_count|pluralize }} waiting{% else %} ready{% endif %}</span>
               {% else %}
                 <span class="muted">Built-in simulator</span>
               {% endif %}
@@ -73,7 +74,7 @@
       <button type="submit" class="btn btn-primary">Add printer</button>
     </form>
     <h3 class="sheet-subhead">Print stations</h3>
-    <p class="small muted">A print station is the separate program that runs next to a printer. It asks Chapify for jobs, downloads each document, prints it and reports the result. Use <strong>Connect a print station</strong> to get its key.</p>
+    <p class="small muted">A print station is the separate program that runs next to a printer. It asks Chapify for jobs, downloads each document, prints it and reports the result. It also runs the printer's scanner: students can scan paper documents only at printers with a print station. Use <strong>Connect a print station</strong> to get its key.</p>
   </section>
 </div>
 {% endblock %}

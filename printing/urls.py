@@ -9,6 +9,9 @@ urlpatterns = [
     path("logout/", views.ChapifyLogoutView.as_view(), name="logout"),
     path("upload/", views.upload_document, name="upload_document"),
     path("settings/<int:document_id>/", views.print_settings, name="print_settings"),
+    path("documents/<int:document_id>/preview/", views.document_preview, name="document_preview"),
+    path("scan/", views.scan_start, name="scan_start"),
+    path("scan/<int:scan_id>/", views.scan_status, name="scan_status"),
     path("payment/<int:request_id>/", views.payment, name="payment"),
     path("payments/return/", views.payment_return, name="payment_return"),
     path("payments/webhook/", views.payment_webhook, name="payment_webhook"),
@@ -20,6 +23,7 @@ urlpatterns = [
 
     path("request/<int:request_id>/edit/", views.edit_print_request, name="edit_print_request"),
     path("request/<int:request_id>/cancel/", views.cancel_print_request, name="cancel_print_request"),
+    path("request/<int:request_id>/digital-copy/", views.download_digital_copy, name="download_digital_copy"),
 
     path("admin-dashboard/", views.admin_dashboard, name="admin_dashboard"),
     path("admin-requests/", views.admin_requests, name="admin_requests"),
@@ -49,4 +53,10 @@ urlpatterns = [
     path("api/requests/create/", views.api_create_print_request, name="api_create_print_request"),
     path("api/requests/<int:request_id>/payment/", views.api_initiate_payment, name="api_initiate_payment"),
     path("api/requests/<int:request_id>/cancel/", views.api_cancel_print_request, name="api_cancel_print_request"),
+    path("api/requests/<int:request_id>/digital-copy/", views.api_digital_copy, name="api_digital_copy"),
+
+    path("api/scanners/", views.api_scanners, name="api_scanners"),
+    path("api/my/scans/", views.api_my_scans, name="api_my_scans"),
+    path("api/scans/create/", views.api_create_scan, name="api_create_scan"),
+    path("api/scans/<int:scan_id>/cancel/", views.api_cancel_scan, name="api_cancel_scan"),
 ]

@@ -1,4 +1,5 @@
 from rest_framework import serializers
+from .page_ranges import PageRangeError, normalise_page_range
 from .validators import DocumentValidationError, inspect_uploaded_document
 
 from .models import (
@@ -9,6 +10,7 @@ from .models import (
     PrintJob,
     PrintRequest,
     PrintSettings,
+    ScanRequest,
 )
 
 
@@ -21,6 +23,7 @@ class DocumentSerializer(serializers.ModelSerializer):
             "file_type",
             "file_size",
             "page_count",
+            "source",
             "upload_time",
             "validation_status",
         ]
@@ -35,12 +38,20 @@ class PrintSettingsSerializer(serializers.ModelSerializer):
             "color_mode",
             "paper_format",
             "duplex_mode",
+            "page_range",
         ]
+        extra_kwargs = {"page_range": {"help_text": 'Pages to print, e.g. "1-3,5"; empty means all pages.'}}
 
 
 class PrintRequestSerializer(serializers.ModelSerializer):
     document = DocumentSerializer(read_only=True)
     settings = PrintSettingsSerializer(read_only=True)
+    digital_copy_available = serializers.SerializerMethodField(
+        help_text="True when the digital copy can be downloaded now (paid, file still kept)."
+    )
+
+    def get_digital_copy_available(self, obj) -> bool:
+        return obj.digital_copy_available
 
     class Meta:
         model = PrintRequest
@@ -49,11 +60,18 @@ class PrintRequestSerializer(serializers.ModelSerializer):
             "document",
             "settings",
             "status",
+            "output",
             "document_pages",
+            "scan_fee",
             "total_price",
+            "digital_copy_available",
             "created_at",
             "updated_at",
         ]
+        extra_kwargs = {
+            "document_pages": {"help_text": "Number of selected pages (settings.page_range)."},
+            "scan_fee": {"help_text": "Part of total_price paid for scanning (0 for uploaded PDFs)."},
+        }
 
 
 class PaymentTransactionSerializer(serializers.ModelSerializer):
@@ -117,13 +135,30 @@ class AuditLogSerializer(serializers.ModelSerializer):
         ]
 
 class CreatePrintRequestSerializer(serializers.Serializer):
-    """The page count is read from the uploaded PDF; any client-sent value is ignored."""
+    """The page count is read from the PDF; any client-sent value is ignored.
 
-    file = serializers.FileField()
-    copies = serializers.IntegerField(min_value=1)
+    Either ``file`` (upload a PDF) or ``document`` (a scanned document of the
+    user that has no request yet) is required.
+    """
+
+    file = serializers.FileField(required=False, help_text="The PDF to print.")
+    document = serializers.IntegerField(
+        required=False, min_value=1, help_text="Instead of a file: id of your scanned document (see scans)."
+    )
+    copies = serializers.IntegerField(min_value=1, max_value=100)
     color_mode = serializers.ChoiceField(choices=PrintSettings.COLOR_CHOICES)
     paper_format = serializers.ChoiceField(choices=PrintSettings.PAPER_CHOICES)
     duplex_mode = serializers.ChoiceField(choices=PrintSettings.DUPLEX_CHOICES)
+    page_range = serializers.CharField(
+        required=False, allow_blank=True, max_length=200, default="",
+        help_text='Pages to print, e.g. "1-3, 5". Empty or omitted: all pages.',
+    )
+    output = serializers.ChoiceField(
+        choices=PrintRequest.OUTPUT_CHOICES, required=False, default=PrintRequest.OUTPUT_PRINT,
+        help_text="DIGITAL and PRINT_AND_DIGITAL are only possible for scanned documents.",
+    )
+
+    page_count = None
 
     def validate_file(self, uploaded_file):
         try:
@@ -132,6 +167,36 @@ class CreatePrintRequestSerializer(serializers.Serializer):
             raise serializers.ValidationError(str(error))
 
         return uploaded_file
+
+    def validate(self, data):
+        if bool(data.get("file")) == bool(data.get("document")):
+            raise serializers.ValidationError("Send either a PDF file or the id of a scanned document.")
+
+        if data.get("file"):
+            if data.get("output", PrintRequest.OUTPUT_PRINT) != PrintRequest.OUTPUT_PRINT:
+                raise serializers.ValidationError(
+                    {"output": "A digital copy is offered only for scanned paper documents."}
+                )
+            # Check the selection before the file is stored.
+            try:
+                normalise_page_range(data.get("page_range", ""), self.page_count)
+            except PageRangeError as error:
+                raise serializers.ValidationError({"page_range": str(error)})
+
+        return data
+
+class ScanRequestSerializer(serializers.ModelSerializer):
+    printer = PrinterSerializer(read_only=True)
+    document = DocumentSerializer(read_only=True)
+
+    class Meta:
+        model = ScanRequest
+        fields = ["id", "status", "printer", "document", "created_at", "scanned_at"]
+
+
+class CreateScanRequestSerializer(serializers.Serializer):
+    printer = serializers.IntegerField(min_value=1, help_text="Id of a printer from GET /api/scanners/.")
+
 
 class CreatePrintRequestResponseSerializer(serializers.Serializer):
     message = serializers.CharField()

@@ -6,25 +6,22 @@
 {% include "printing/partials/flow_steps.html" with step=2 %}
 <div class="page-head">
   <div>
-    <h1>Print settings</h1>
-    <p>{{ document.file_name }}, {{ document.page_count }} page{{ document.page_count|pluralize }} (counted automatically from the PDF)</p>
+    <h1>{% if document.is_scan %}Scan settings{% else %}Print settings{% endif %}</h1>
+    <p>{{ document.file_name }}, {{ document.page_count }} page{{ document.page_count|pluralize }} ({% if document.is_scan %}scanned at the printer{% else %}counted automatically from the PDF{% endif %})</p>
   </div>
 </div>
 
-<div class="grid grid-main-side">
+<div class="grid grid-settings">
   <form method="post" class="sheet" data-price-form novalidate>
     {% csrf_token %}
-    {% include "printing/partials/settings_fields.html" with pages=document.page_count %}
+    {% include "printing/partials/settings_fields.html" %}
     <div class="btn-row">
       <button type="submit" class="btn btn-primary btn-lg">Continue to payment</button>
       <a class="btn btn-quiet" href="{% url 'home' %}">Not now</a>
     </div>
+    <p class="small subtle section">Each page costs {{ pricing_data.base|floatformat:2 }} EUR in black and white on A4. Color doubles the page price, A3 multiplies it by 1.8, and double-sided printing takes 10% off.{% if document.is_scan %} Scanning costs {{ pricing_data.scan_price|floatformat:2 }} EUR per scanned page.{% endif %} <a href="{% url 'help' %}">Full price list</a></p>
   </form>
 
-  <aside class="sheet">
-    <h3>How the price is made</h3>
-    <p class="small muted">Each page costs {{ pricing_data.base|floatformat:2 }} EUR in black and white on A4. Color doubles the page price, A3 multiplies it by 1.8, and double-sided printing takes 10% off.</p>
-    <a class="small" href="{% url 'help' %}">Full price list</a>
-  </aside>
+  {% include "printing/partials/document_preview.html" %}
 </div>
 {% endblock %}

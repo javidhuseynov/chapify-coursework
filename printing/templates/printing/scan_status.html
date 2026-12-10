@@ -1,0 +1,51 @@
+{% extends "printing/base.html" %}
+{% load chapify %}
+
+{% block title %}Scan #{{ scan.id }}{% endblock %}
+
+{% block head %}{% if scan.is_waiting %}<meta http-equiv="refresh" content="5">{% endif %}{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Scan #{{ scan.id }}</h1>
+    {% if scan.is_waiting %}
+      <p>Waiting for your pages at <strong>{{ scan.printer.printer_name|default:"the printer" }}</strong>{% if scan.printer %} ({{ scan.printer.location }}){% endif %}.</p>
+    {% elif scan.status == "SCANNED" %}
+      <p>Your pages were scanned, but the scanned file is no longer kept. Please scan them again.</p>
+    {% else %}
+      <p>This scan was {{ scan.get_status_display|lower }}.</p>
+    {% endif %}
+  </div>
+  {% if scan.is_waiting %}
+  <form method="post" class="page-actions">
+    {% csrf_token %}
+    <button type="submit" class="btn btn-quiet">Cancel scan</button>
+  </form>
+  {% endif %}
+</div>
+
+<div class="grid grid-main-side">
+  <section class="sheet">
+    {% if scan.is_waiting %}
+      <p class="scan-waiting"><span class="status status-wait">Waiting for the scan</span></p>
+      <ol class="steps-list">
+        <li>Place your pages on the scanner of {{ scan.printer.printer_name|default:"the printer" }}.</li>
+        <li>Choose <strong>scan #{{ scan.id }}</strong> for {{ user.get_username }} on the printer's screen and start the scan.</li>
+        <li>This page moves on by itself when the scan arrives.</li>
+      </ol>
+      <p class="small subtle">The scan is cancelled if it is not done within {{ wait_minutes }} minutes of {{ scan.created_at|date:"H:i" }}.</p>
+    {% else %}
+      <p><span class="status status-{{ scan.status|status_tone }}">{{ scan.get_status_display }}</span></p>
+      <div class="btn-row">
+        <a class="btn btn-primary" href="{% url 'scan_start' %}">Start a new scan</a>
+        <a class="btn btn-quiet" href="{% url 'home' %}">Home</a>
+      </div>
+    {% endif %}
+  </section>
+  <aside class="sheet">
+    <h3>What happens next</h3>
+    <p class="small muted">When the pages are scanned you see them here and choose a digital copy (PDF), printed copies, or both. You pay only for what you choose.</p>
+  </aside>
+</div>
+{% endblock %}

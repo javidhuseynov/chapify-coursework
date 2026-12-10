@@ -14,6 +14,10 @@ body { margin: 0; min-height: 100vh; background: #eef1f5; color: #1d2433; font-f
 .amount { font-size: 2.2rem; font-weight: 700; margin: 0 0 4px; font-variant-numeric: tabular-nums; }
 .amount span { font-size: 1.1rem; color: #5d6678; font-weight: 600; }
 .desc { margin: 0 0 20px; color: #5d6678; }
+.items { width: 100%; border-collapse: collapse; margin: -8px 0 20px; font-size: 0.9rem; }
+.items td { padding: 6px 0; border-bottom: 1px solid #e3e6ec; color: #3b4352; }
+.items td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; padding-left: 12px; }
+.items tr.total td { border-bottom: 0; font-weight: 700; color: #18202e; }
 .page-title { font-size: 1.4rem; margin: 0 0 8px; }
 h2 { font-size: 1.05rem; margin: 20px 0 8px; }
 .card-form { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 12px; margin: 0; }

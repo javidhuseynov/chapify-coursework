@@ -7,6 +7,7 @@
   <link rel="icon" href="{% static 'chapify/favicon.svg' %}" type="image/svg+xml">
   <link rel="stylesheet" href="{% static 'chapify/app.css' %}">
   <script src="{% static 'chapify/app.js' %}" defer></script>
+  {% block head %}{% endblock %}
 </head>
 <body>
 {% block body %}

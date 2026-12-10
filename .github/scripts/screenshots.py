@@ -3,12 +3,13 @@
 Assumes: server on http://127.0.0.1:8000, `seed_demo --password Demo-pass-2026` run on an empty database.
 """
 
-import io
 import sys
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
-from pypdf import PdfWriter
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from printing.sample_pdf import numbered_pdf  # noqa: E402  (no Django needed)
 
 BASE = "http://127.0.0.1:8000"
 GATEWAY = "http://127.0.0.1:8001"
@@ -17,13 +18,9 @@ OUT = Path(sys.argv[1] if len(sys.argv) > 1 else "screenshots")
 OUT.mkdir(parents=True, exist_ok=True)
 
 
-def pdf(path, pages=6):
-    writer = PdfWriter()
-    for _ in range(pages):
-        writer.add_blank_page(width=595, height=842)
-    buffer = io.BytesIO()
-    writer.write(buffer)
-    Path(path).write_bytes(buffer.getvalue())
+def pdf(path, pages=6, title="Thesis chapter"):
+    """A PDF with visible page numbers, so previews show something."""
+    Path(path).write_bytes(numbered_pdf(pages, title=title))
 
 
 def shoot(page, name, url=None):
@@ -67,6 +64,8 @@ def run(browser, prefix, viewport):
     shoot(page, f"{prefix}04-history", "/history/")
     shoot(page, f"{prefix}05-request-completed", "/status/1/")
     shoot(page, f"{prefix}06-request-queued", "/status/3/")
+    shoot(page, f"{prefix}06b-request-digital-copy", "/status/7/")
+    shoot(page, f"{prefix}06c-scan-start", "/scan/")
     shoot(page, f"{prefix}07-help", "/help/")
     shoot(page, f"{prefix}08-account", "/account/")
 
@@ -74,11 +73,16 @@ def run(browser, prefix, viewport):
     shoot(page, f"{prefix}09-upload")
     pdf("/tmp/thesis_chapter.pdf")
     page.set_input_files("input[type=file]", "/tmp/thesis_chapter.pdf")
-    shoot(page, f"{prefix}10-upload-selected")
+    page.wait_for_selector("[data-upload-preview]:not([hidden])")
+    page.wait_for_timeout(1500)  # let the browser's PDF viewer draw the pages
+    shoot(page, f"{prefix}10-upload-preview")
     page.click("main button[type=submit]")
     page.wait_for_load_state("networkidle")
     if prefix == "desktop-":
         page.check("input[name=color_mode][value=COLOR]", force=True)
+        page.check("input[name=page_choice][value=CUSTOM]", force=True)
+        page.fill("input[name=page_range]", "1-3, 5")
+    page.wait_for_timeout(1500)
     shoot(page, f"{prefix}11-settings")
     page.click("main button[type=submit]")
     page.wait_for_load_state("networkidle")
@@ -135,6 +139,45 @@ def station_setup(browser):
     context.close()
 
 
+def scan_request(browser):
+    """A student asks to scan at Library Printer 1 (its station is running)."""
+    context = browser.new_context(viewport={"width": 1440, "height": 900})
+    page = context.new_page()
+    login(page, "demo_student")
+    shoot(page, "desktop-50-scan-start", "/scan/")
+    page.locator("label.choice", has_text="Library Printer 1").click()
+    page.click("main form button[type=submit]")
+    page.wait_for_load_state("networkidle")
+    shoot(page, "desktop-51-scan-waiting")
+    Path("scan.url").write_text(page.url)
+    pdf("scan_sample.pdf", pages=4, title="Lab report (scanned)")
+    context.close()
+
+
+def scan_result(browser):
+    """The station has scanned the paper: choose copies and a digital copy, pay."""
+    context = browser.new_context(viewport={"width": 1440, "height": 900})
+    page = context.new_page()
+    login(page, "demo_student")
+    page.goto(Path("scan.url").read_text())
+    page.wait_for_load_state("networkidle")
+    page.check("input[name=output][value=PRINT_AND_DIGITAL]", force=True)
+    page.check("input[name=page_choice][value=CUSTOM]", force=True)
+    page.fill("input[name=page_range]", "1-2")
+    page.fill("input[name=copies]", "2")
+    page.wait_for_timeout(1500)
+    shoot(page, "desktop-53-scan-settings")
+    page.click("main button[type=submit]")
+    page.wait_for_load_state("networkidle")
+    shoot(page, "desktop-54-scan-payment")
+    page.click("main form button[type=submit]")
+    page.wait_for_load_state("networkidle")
+    shoot(page, "desktop-55-gateway-line-items")
+    pay_with_card(page, "4242 4242 4242 4242")
+    shoot(page, "desktop-56-scan-paid")
+    context.close()
+
+
 def station_result(browser):
     context = browser.new_context(viewport={"width": 1440, "height": 900})
     page = context.new_page()
@@ -162,7 +205,12 @@ def station_result(browser):
 MODE = sys.argv[2] if len(sys.argv) > 2 else "pages"
 
 with sync_playwright() as p:
-    browser = p.chromium.launch()
+    # The full Chromium (new headless mode) includes the built-in PDF viewer used by the previews.
+    try:
+        browser = p.chromium.launch(channel="chromium")
+    except Exception as error:  # older Playwright: headless shell only (no PDF viewer)
+        print("Full Chromium not available, previews may be blank:", error)
+        browser = p.chromium.launch()
     violations = []
     if MODE == "pages":
         violations = run(browser, "desktop-", {"width": 1440, "height": 900})
@@ -171,6 +219,10 @@ with sync_playwright() as p:
         station_setup(browser)
     elif MODE == "station-result":
         station_result(browser)
+    elif MODE == "scan-request":
+        scan_request(browser)
+    elif MODE == "scan-result":
+        scan_result(browser)
     browser.close()
 
 if violations:

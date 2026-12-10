@@ -1,6 +1,7 @@
 """HTTP client for Chapify's printer API (standard library only)."""
 
 import json
+import secrets
 import urllib.error
 import urllib.request
 from urllib.parse import urljoin, urlsplit
@@ -8,6 +9,8 @@ from urllib.parse import urljoin, urlsplit
 from . import VERSION
 
 MAX_DOCUMENT_BYTES = 20 * 1024 * 1024
+# Chapify accepts scanned PDFs of at most 5 MB, like uploads.
+MAX_SCAN_BYTES = 5 * 1024 * 1024
 LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
 
 
@@ -46,7 +49,7 @@ class ChapifyClient:
         self.key = key
         self.timeout = timeout
 
-    def _request(self, method, path, data=None, expect_json=True):
+    def _request(self, method, path, data=None, expect_json=True, files=None):
         body = None
         headers = {
             "Authorization": f"Printer {self.key}",
@@ -54,7 +57,9 @@ class ChapifyClient:
             "User-Agent": f"Chapify-Print-Station/{VERSION}",
         }
 
-        if data is not None:
+        if files is not None:
+            body, headers["Content-Type"] = encode_multipart(files)
+        elif data is not None:
             body = json.dumps(data).encode("utf-8")
             headers["Content-Type"] = "application/json"
 
@@ -117,3 +122,32 @@ class ChapifyClient:
 
     def fail(self, job_id, reason):
         return self._request("POST", f"api/printer/jobs/{job_id}/fail/", {"reason": reason[:200]})[1]
+
+    # --- scanning ---------------------------------------------------------------
+
+    def waiting_scans(self):
+        """Scans requested at this printer: [{"id", "owner", "created_at"}, ...]."""
+        return self._request("GET", "api/printer/scans/")[1] or []
+
+    def upload_scan(self, scan_id, file_name, content):
+        """Send the scanned pages (PDF bytes) of a waiting scan. Returns {"id", "status", "pages"}."""
+        return self._request(
+            "POST", f"api/printer/scans/{scan_id}/upload/", files={"file": (file_name, content, "application/pdf")}
+        )[1]
+
+
+def encode_multipart(files):
+    """multipart/form-data body for {field: (file name, bytes, content type)}."""
+    boundary = "chapify-" + secrets.token_hex(16)
+    body = bytearray()
+
+    for field, (file_name, content, content_type) in files.items():
+        safe_name = file_name.replace('"', "").replace("\r", "").replace("\n", "")
+        body += f"--{boundary}\r\n".encode("ascii")
+        body += f'Content-Disposition: form-data; name="{field}"; filename="{safe_name}"\r\n'.encode("utf-8")
+        body += f"Content-Type: {content_type}\r\n\r\n".encode("ascii")
+        body += content
+        body += b"\r\n"
+
+    body += f"--{boundary}--\r\n".encode("ascii")
+    return bytes(body), f"multipart/form-data; boundary={boundary}"

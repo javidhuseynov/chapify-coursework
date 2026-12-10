@@ -23,8 +23,13 @@
     </table>
   </div>
   <div class="sheet-body small muted">
-    The total is pages × copies × page price, rounded to the cent. Example: a 10-page PDF, 2 copies, color, A4, one-sided costs {{ example_price }} EUR.
+    The total is selected pages × copies × page price, rounded to the cent. Example: a 10-page PDF, 2 copies, color, A4, one-sided costs {{ example_price }} EUR. Printing only pages 1-5 of it costs half.
   </div>
+</section>
+
+<section class="sheet section">
+  <h2>Scanning paper documents</h2>
+  <p class="muted">Scanning costs <strong>{{ scan_price }} EUR per scanned page</strong>. After scanning you choose a digital copy (PDF download), printed copies, or both; printed copies cost the normal page price on top. Example: scanning a 4-page document and printing 2 copies in black and white on A4 costs {{ scan_example }} EUR.</p>
 </section>
 
 <section class="sheet section">
@@ -32,8 +37,16 @@
   <dl class="faq">
     <dt>Which files can I print?</dt>
     <dd>PDF files up to {{ max_size_mb }} MB and {{ max_pages }} pages that are not password-protected. In Word or Google Docs, choose Save as PDF or Download as PDF first.</dd>
+    <dt>Can I print only some pages?</dt>
+    <dd>Yes. In the settings choose Only these pages and type page numbers and ranges, for example 1-3, 5, 8-10. You pay only for those pages. The preview next to the settings shows the page numbers.</dd>
     <dt>Why can't I change the number of pages?</dt>
-    <dd>Chapify counts the pages in your PDF so that the price is always exact.</dd>
+    <dd>Chapify counts the pages in your PDF (or your scan) so that the price is always exact; you only choose which of them to print.</dd>
+    <dt>Can I look at my file before uploading?</dt>
+    <dd>Yes. After you choose a PDF, your browser shows it on the upload page. Nothing is uploaded until you press Continue.</dd>
+    <dt>How do I scan a paper document?</dt>
+    <dd>Open Scan a paper document, choose the printer you are at and put your pages on its scanner. Start the scan on the printer's screen; the scanned pages then appear in Chapify. Only printers with a scanner (a connected print station) are listed. A scan that is not done within {{ scan_wait_minutes }} minutes is cancelled.</dd>
+    <dt>How long can I download my digital copy?</dt>
+    <dd>For {{ retention_hours }} hours after scanning. After that the scanned file is deleted.</dd>
     <dt>When does printing start?</dt>
     <dd>As soon as the payment provider confirms your payment, your job joins the print queue. Follow it on the request page.</dd>
     <dt>My payment was declined. What now?</dt>
@@ -50,6 +63,8 @@
   <ul class="muted">
     <li>Only you and the service staff can see your requests and payments.</li>
     <li>Your PDF is deleted as soon as it has been printed or the request is cancelled. Unpaid requests are cancelled after {{ retention_hours }} hours and their files deleted.</li>
+    <li>Scanned documents with a digital copy are kept for {{ retention_hours }} hours so that you can download them, then deleted. The printer's station does not keep scans.</li>
+    <li>The preview before uploading is shown by your own browser; the file stays on your device until you continue.</li>
     <li>Chapify never receives your card details; payments are handled by the payment provider.</li>
     <li>For security, logins and important actions are recorded in an audit log that only staff can view.</li>
   </ul>

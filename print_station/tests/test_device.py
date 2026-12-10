@@ -3,8 +3,9 @@
 import random
 import unittest
 
-from print_station.client import check_server_url
-from print_station.device import SimulatedPrinter, sides_and_sheets
+from print_station.client import check_server_url, encode_multipart
+from print_station.device import SimulatedPrinter, estimate_pages, sides_and_sheets
+from print_station.station import describe_pages
 
 PDF = b"%PDF-1.7\n..."
 
@@ -93,3 +94,42 @@ class ServerAddressTests(unittest.TestCase):
     def test_invalid_address_is_refused(self):
         with self.assertRaises(ValueError):
             check_server_url("ftp://example.org")
+
+
+class ScannerTests(unittest.TestCase):
+    PDF3 = b"%PDF-1.4\n1 0 obj << /Type /Pages /Count 3 >>\n" + b"<< /Type /Page >>\n" * 3
+
+    def test_page_estimate_ignores_the_pages_tree(self):
+        self.assertEqual(estimate_pages(self.PDF3), 3)
+        self.assertEqual(estimate_pages(b"%PDF-1.4 no pages"), 1)
+
+    def test_scan_reports_progress_per_page(self):
+        progress = []
+        outcome = printer().scan(self.PDF3, lambda page, total: progress.append((page, total)))
+        self.assertTrue(outcome.success)
+        self.assertEqual((outcome.pages, outcome.content), (3, self.PDF3))
+        self.assertEqual(progress, [(1, 3), (2, 3), (3, 3)])
+
+    def test_scanner_needs_power_but_not_paper(self):
+        device = printer(paper_sheets=0)
+        self.assertTrue(device.scan(self.PDF3).success)
+        device.set_online(False)
+        self.assertIn("switched off", device.scan(self.PDF3).reason)
+
+    def test_scanner_refuses_files_that_are_not_pdf(self):
+        self.assertFalse(printer().scan(b"hello").success)
+
+
+class StationTextTests(unittest.TestCase):
+    def test_page_selection_is_described(self):
+        self.assertEqual(describe_pages({"pages": 4, "page_range": ""}), "4 page(s)")
+        self.assertEqual(
+            describe_pages({"pages": 4, "page_range": "1-3,5", "document_pages": 9}), "pages 1-3,5 (4 of 9)"
+        )
+
+    def test_multipart_body(self):
+        body, content_type = encode_multipart({"file": ('a"b.pdf', b"%PDF-data", "application/pdf")})
+        boundary = content_type.split("boundary=")[1]
+        self.assertTrue(content_type.startswith("multipart/form-data; boundary=chapify-"))
+        self.assertIn(b'name="file"; filename="ab.pdf"', body)
+        self.assertIn(b"%PDF-data\r\n--" + boundary.encode() + b"--", body)

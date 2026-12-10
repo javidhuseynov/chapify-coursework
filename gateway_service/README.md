@@ -15,6 +15,7 @@ stored (a payment keeps the card brand and the last four digits, as real gateway
  "Pay 4.00 EUR"  ──────►  create payment attempt
                           POST /v1/checkout/sessions  ───────► new session cs_test_...
                           (Authorization: Bearer sk_test_...)  {amount, currency, reference,
+                                                                description, line_items,
                                                                 success_url, cancel_url}
                  ◄──────  redirect to the session's url
  card form       ─────────────────────────────────────────────► check test card → paid / declined
@@ -26,6 +27,11 @@ stored (a payment keeps the card brand and the last four digits, as real gateway
  back on Chapify          GET /v1/checkout/sessions/<id> ────► result (server to server)
                           apply result if the webhook has not arrived yet
 ```
+
+A session may carry an optional **breakdown** (`line_items`: up to 10 items of `{"label", "amount"}`),
+which the card page lists above the total, for example *Scanning, 4 pages 0.20* and *Printing, 2 pages
+x 2 copies 0.40*. The gateway refuses a breakdown whose amounts do not add up to the session amount,
+so the payer never sees parts that differ from what is charged.
 
 Chapify trusts a result only when it comes from the gateway: as a webhook with a valid signature
 (HMAC-SHA256 of timestamp and body with the shared webhook secret, at most 5 minutes old), or from

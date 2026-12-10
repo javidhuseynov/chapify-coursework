@@ -4,13 +4,20 @@ The station's work loop runs in a background thread and reports events
 through a queue; the window reads the queue ten times per second. Buttons
 change the simulated printer (switch on/off, load paper, replace toner,
 clear a jam) and send the new state to Chapify straight away.
+
+The scanner panel lists the students waiting to scan at this printer. The
+operator (or the student at the device) selects one, presses "Scan
+document..." and chooses the PDF file that stands for the paper on the
+scanner glass; the station scans it and sends it to Chapify.
 """
 
 import queue
 import threading
 import tkinter as tk
 from datetime import datetime
-from tkinter import ttk
+from tkinter import filedialog, ttk
+
+from .station import describe_pages
 
 INK = "#18202e"
 MUTED = "#4e5869"
@@ -37,8 +44,8 @@ class StationWindow:
         self.events = queue.Queue()
 
         root.title("Chapify Print Station")
-        root.geometry("760x620")
-        root.minsize(680, 560)
+        root.geometry("780x780")
+        root.minsize(700, 700)
         root.configure(bg=PAPER)
         self._styles()
         self._layout()
@@ -75,7 +82,7 @@ class StationWindow:
         outer.pack(fill="both", expand=True)
         outer.columnconfigure(0, weight=3)
         outer.columnconfigure(1, weight=2)
-        outer.rowconfigure(2, weight=1)
+        outer.rowconfigure(3, weight=1)
 
         # Header: which printer this is, and the connection to Chapify.
         header = ttk.Frame(outer)
@@ -131,8 +138,32 @@ class StationWindow:
         ttk.Checkbutton(side, text="Jam the next job (demonstration)", variable=self.jam_next,
                         command=self.set_jam_next).grid(row=7, column=0, sticky="w", pady=(10, 0))
 
+        # Scanner: students waiting to scan at this printer.
+        scanner = self._sheet(outer, row=2, column=0, columnspan=2, pady=(12, 0))
+        scanner.columnconfigure(0, weight=1)
+        ttk.Label(scanner, text="Scanner", style="Head.TLabel").grid(row=0, column=0, sticky="w")
+        self.scan_count = ttk.Label(scanner, text="No scans waiting", style="Muted.TLabel")
+        self.scan_count.grid(row=0, column=1, columnspan=2, sticky="e")
+        self.scan_list = tk.Listbox(scanner, height=3, bg=SHEET, fg=INK, relief="solid", borderwidth=1,
+                                    highlightthickness=0, selectbackground=BLUE, font=("Segoe UI", 10),
+                                    exportselection=False, activestyle="none")
+        self.scan_list.grid(row=1, column=0, rowspan=2, sticky="nsew", pady=(6, 0), padx=(0, 10))
+        self.scan_list.bind("<<ListboxSelect>>", lambda event: self._refresh_scan_buttons())
+        self.scan_button = ttk.Button(scanner, text="Scan document…", style="Accent.TButton",
+                                      command=self.scan_document, state="disabled")
+        self.scan_button.grid(row=1, column=1, sticky="ew", pady=(6, 2))
+        ttk.Button(scanner, text="Refresh", command=self.station.request_heartbeat).grid(
+            row=2, column=1, sticky="ew", pady=2)
+        self.scan_progress = ttk.Progressbar(scanner, style="Job.Horizontal.TProgressbar", maximum=1, value=0)
+        self.scan_progress.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        self.scan_text = ttk.Label(scanner, text="Select a waiting scan, then choose the file that stands for the paper.",
+                                   style="Muted.TLabel", wraplength=640)
+        self.scan_text.grid(row=4, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        self.scans = []
+        self.scanning = False
+
         # Activity log.
-        log_sheet = self._sheet(outer, row=2, column=0, columnspan=2, pady=(12, 0))
+        log_sheet = self._sheet(outer, row=3, column=0, columnspan=2, pady=(12, 0))
         log_sheet.columnconfigure(0, weight=1)
         log_sheet.rowconfigure(1, weight=1)
         ttk.Label(log_sheet, text="Activity", style="Head.TLabel").grid(row=0, column=0, sticky="w")
@@ -167,6 +198,41 @@ class StationWindow:
 
     def set_jam_next(self):
         self.device.jam_next_job = self.jam_next.get()
+
+    def scan_document(self):
+        selection = self.scan_list.curselection()
+        if not selection or self.scanning:
+            return
+        scan = self.scans[selection[0]]
+        path = filedialog.askopenfilename(
+            parent=self.root,
+            title=f"Scan #{scan['id']} for {scan['owner']}: choose the document on the scanner",
+            filetypes=[("PDF documents", "*.pdf"), ("All files", "*.*")],
+        )
+        if not path:
+            return
+        self.scanning = True
+        self._refresh_scan_buttons()
+        self.scan_text.configure(text=f"Scan #{scan['id']} for {scan['owner']} starts…")
+        self.station.queue_scan(path, scan_id=scan["id"])
+
+    def _show_scans(self, scans):
+        selected = self.scan_list.curselection()
+        selected_id = self.scans[selected[0]]["id"] if selected and selected[0] < len(self.scans) else None
+        self.scans = list(scans)
+        self.scan_list.delete(0, "end")
+        for index, scan in enumerate(self.scans):
+            created = str(scan.get("created_at", ""))[11:16]
+            self.scan_list.insert("end", f"  Scan #{scan['id']}   {scan['owner']}   requested {created}")
+            if scan["id"] == selected_id or (selected_id is None and index == 0):
+                self.scan_list.selection_set(index)
+        count = len(self.scans)
+        self.scan_count.configure(text=f"{count} scan{'s' if count != 1 else ''} waiting" if count else "No scans waiting")
+        self._refresh_scan_buttons()
+
+    def _refresh_scan_buttons(self):
+        ready = bool(self.scan_list.curselection()) and not self.scanning
+        self.scan_button.configure(state="normal" if ready else "disabled")
 
     def _after_action(self):
         self._refresh_device()
@@ -206,7 +272,7 @@ class StationWindow:
             colour = "Color" if job["color_mode"] == "COLOR" else "Black and white"
             sides = "double-sided" if job["duplex_mode"] == "DOUBLE_SIDED" else "one-sided"
             self.job_detail.configure(
-                text=f"For {job['owner']} · {job['pages']} page(s) × {job['copies']} · {colour}, "
+                text=f"For {job['owner']} · {describe_pages(job)} × {job['copies']} · {colour}, "
                      f"{job['paper_format']}, {sides} · {data['sheets']} sheet(s)"
             )
             self.progress.configure(maximum=data["sides"], value=0)
@@ -214,6 +280,26 @@ class StationWindow:
         elif kind == "progress":
             self.progress.configure(value=data["side"])
             self.progress_text.configure(text=f"Printed {data['side']} of {data['total']}")
+        elif kind == "scans":
+            self._show_scans(data["scans"])
+        elif kind == "scan_started":
+            self.scan_progress.configure(maximum=1, value=0)
+            self.scan_text.configure(text=f"Scanning {data['file_name']} for {data['scan']['owner']}…")
+        elif kind == "scan_progress":
+            self.scan_progress.configure(maximum=data["total"], value=data["page"])
+            self.scan_text.configure(text=f"Scanned {data['page']} of {data['total']} page(s)")
+        elif kind == "scan_finished":
+            self.scanning = False
+            scan = data.get("scan") or {}
+            if data["success"]:
+                self.scan_text.configure(
+                    text=f"Scan #{scan.get('id')} sent: {data.get('pages')} page(s). "
+                         f"{scan.get('owner')} can now choose a digital copy or printed copies in Chapify."
+                )
+            else:
+                self.scan_progress.configure(value=0)
+                self.scan_text.configure(text=f"Scan failed: {data['reason']}")
+            self._refresh_scan_buttons()
         elif kind == "job_finished":
             job = data["job"]
             if data["success"]:
@@ -225,7 +311,11 @@ class StationWindow:
     def _refresh_device(self):
         status, message = self.device.status()
         job = self.station.current_job
-        if job is not None and status == "AVAILABLE":
+        scan = self.station.current_scan
+        if scan is not None and status != "OFFLINE":
+            text, colour = "Scanning", BLUE
+            detail = f"Scan #{scan['id']} for {scan['owner']}"
+        elif job is not None and status == "AVAILABLE":
             text, colour = "Printing", BLUE
             detail = f"Job #{job['id']} for {job['owner']}"
         else:

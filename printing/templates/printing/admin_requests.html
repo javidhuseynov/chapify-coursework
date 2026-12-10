@@ -18,8 +18,8 @@
         <tr>
           <td class="ref">#{{ item.id }}</td>
           <td>{{ item.user.username }}</td>
-          <td>{{ item.document.file_name }}</td>
-          <td class="num">{{ item.document_pages }} × {{ item.settings.copies }}</td>
+          <td>{{ item.document.file_name }}{% if item.document.is_scan %}<br><span class="small subtle">Scan · {{ item.get_output_display|lower }}</span>{% endif %}</td>
+          <td class="num">{% if item.prints_copies %}{{ item.document_pages }} × {{ item.settings.copies }}{% else %}{{ item.document_pages }}{% endif %}{% if item.settings.page_range %}<br><span class="small subtle">p. {{ item.settings.page_range|page_list }}</span>{% endif %}</td>
           <td class="num">{{ item.total_price }} EUR</td>
           <td><span class="status status-{{ item.status|status_tone }}">{{ item.get_status_display }}</span></td>
           <td class="nowrap">{{ item.created_at|date:"j M Y, H:i" }}</td>

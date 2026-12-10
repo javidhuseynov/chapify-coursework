@@ -1,5 +1,8 @@
 """Printer API: used by print stations (the separate print_station application).
 
+Printing: heartbeat, take the next job, download its PDF, report the result.
+Scanning: list the scans waiting at this printer, upload a scanned PDF.
+
 Authentication is per printer: ``Authorization: Printer <station key>``.
 These endpoints never accept user tokens, and user endpoints never accept
 station keys.
@@ -15,15 +18,24 @@ from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework import exceptions, serializers, status
 from rest_framework.authentication import BaseAuthentication, get_authorization_header
-from rest_framework.decorators import api_view, authentication_classes, permission_classes, throttle_classes
+from rest_framework.decorators import (
+    api_view,
+    authentication_classes,
+    parser_classes,
+    permission_classes,
+    throttle_classes,
+)
+from rest_framework.parsers import MultiPartParser
 from rest_framework.permissions import BasePermission
 from rest_framework.response import Response
 from rest_framework.throttling import SimpleRateThrottle
 
-from . import stations
-from .models import AuditLog, Printer, PrintJob
+from . import services, stations
+from .models import AuditLog, Printer, PrintJob, ScanRequest
+from .page_ranges import parse_page_range
 from .serializers import ErrorSerializer
 from .services import WorkflowError, audit, finish_print_job
+from .validators import DocumentValidationError, inspect_uploaded_document
 
 
 class PrinterKeyAuthentication(BaseAuthentication):
@@ -112,6 +124,7 @@ class PrinterInfoSerializer(serializers.Serializer):
 class HeartbeatResponseSerializer(serializers.Serializer):
     printer = PrinterInfoSerializer()
     queued_jobs = serializers.IntegerField()
+    waiting_scans = serializers.IntegerField(help_text="Scans waiting at this printer.")
 
 
 class StationJobSerializer(serializers.Serializer):
@@ -120,7 +133,10 @@ class StationJobSerializer(serializers.Serializer):
     print_request = serializers.IntegerField()
     owner = serializers.CharField(help_text="Username of the person who paid (for the output tray label).")
     file_name = serializers.CharField()
-    pages = serializers.IntegerField()
+    pages = serializers.IntegerField(help_text="Number of pages to print per copy (the selected pages).")
+    page_range = serializers.CharField(help_text='Pages to print, e.g. "1-3,5"; empty = all pages.')
+    page_numbers = serializers.ListField(child=serializers.IntegerField(), help_text="The selected pages, in order.")
+    document_pages = serializers.IntegerField(help_text="Number of pages of the whole PDF.")
     copies = serializers.IntegerField()
     color_mode = serializers.CharField()
     paper_format = serializers.CharField()
@@ -128,6 +144,29 @@ class StationJobSerializer(serializers.Serializer):
     document_url = serializers.CharField()
     document_size = serializers.IntegerField()
     document_sha256 = serializers.CharField(help_text="Station checks the download against this hash.")
+
+
+class WaitingScanSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    owner = serializers.CharField(help_text="Username of the person who is scanning.")
+    created_at = serializers.DateTimeField()
+
+
+class ScanUploadSerializer(serializers.Serializer):
+    file = serializers.FileField(help_text="The scanned pages as one PDF (at most 5 MB).")
+
+    def validate_file(self, uploaded_file):
+        try:
+            self.page_count = inspect_uploaded_document(uploaded_file)
+        except DocumentValidationError as error:
+            raise serializers.ValidationError(str(error))
+        return uploaded_file
+
+
+class ScanResultSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    status = serializers.CharField()
+    pages = serializers.IntegerField()
 
 
 class FailureSerializer(serializers.Serializer):
@@ -166,6 +205,9 @@ def job_payload(job, resumed):
         "owner": print_request.user.username,
         "file_name": document.file_name,
         "pages": print_request.document_pages,
+        "page_range": print_request.settings.page_range,
+        "page_numbers": parse_page_range(print_request.settings.page_range, document.page_count or print_request.document_pages),
+        "document_pages": document.page_count or print_request.document_pages,
         "copies": print_request.settings.copies,
         "color_mode": print_request.settings.color_mode,
         "paper_format": print_request.settings.paper_format,
@@ -215,6 +257,7 @@ def heartbeat(request):
         {
             "printer": printer_info(printer),
             "queued_jobs": PrintJob.objects.filter(job_status=PrintJob.STATUS_QUEUED).count(),
+            "waiting_scans": services.waiting_scans(printer).count(),
         }
     )
 
@@ -314,3 +357,53 @@ def fail_job(request, job_id):
 
     job = finish_print_job(job, False, f"Print station: {serializer.validated_data['reason']}")
     return Response({"id": job.pk, "job_status": job.job_status})
+
+
+# --- Scanning ------------------------------------------------------------------
+
+@extend_schema(
+    tags=TAGS, auth=AUTH, summary="List the scans waiting at this printer",
+    description="Students who asked to scan at this printer, oldest first. The operator picks one and scans the paper.",
+    responses={200: WaitingScanSerializer(many=True)},
+)
+@station_endpoint(["GET"])
+def waiting_scans(request):
+    return Response(
+        [
+            {"id": scan.pk, "owner": scan.user.username, "created_at": scan.created_at}
+            for scan in services.waiting_scans(request.auth)
+        ]
+    )
+
+
+@extend_schema(
+    tags=TAGS, auth=AUTH, summary="Upload the scanned pages of a waiting scan",
+    description=(
+        "Multipart upload of one PDF. Chapify checks it like any upload and counts its pages; "
+        "the student then chooses a digital copy and/or printed copies."
+    ),
+    request={"multipart/form-data": ScanUploadSerializer},
+    responses={
+        200: ScanResultSerializer,
+        400: OpenApiResponse(description="The file is not a readable PDF."),
+        404: ErrorSerializer,
+        409: ErrorSerializer,
+    },
+)
+@station_endpoint(["POST"])
+@parser_classes([MultiPartParser])
+def upload_scan(request, scan_id):
+    scan = ScanRequest.objects.filter(pk=scan_id, printer=request.auth).select_related("user").first()
+
+    if scan is None:
+        return Response({"detail": "No such scan at this printer."}, status=status.HTTP_404_NOT_FOUND)
+
+    serializer = ScanUploadSerializer(data=request.data)
+    serializer.is_valid(raise_exception=True)
+
+    try:
+        scan = services.attach_scan(scan, request.auth, serializer.validated_data["file"], serializer.page_count)
+    except WorkflowError as error:
+        return Response({"detail": str(error)}, status=status.HTTP_409_CONFLICT)
+
+    return Response({"id": scan.pk, "status": scan.status, "pages": serializer.page_count})

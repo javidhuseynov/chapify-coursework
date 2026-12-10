@@ -35,6 +35,9 @@ class CheckoutSession(models.Model):
     amount = models.DecimalField(max_digits=10, decimal_places=2)
     currency = models.CharField(max_length=3)
     description = models.CharField(max_length=200, blank=True)
+    # Optional breakdown shown to the payer: [{"label": "...", "amount": "0.20"}].
+    # The amounts add up to ``amount`` (checked when the session is created).
+    line_items = models.JSONField(default=list, blank=True)
     success_url = models.URLField(max_length=500)
     cancel_url = models.URLField(max_length=500)
     status = models.CharField(max_length=10, choices=STATUS_CHOICES, default=STATUS_OPEN)

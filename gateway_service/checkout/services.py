@@ -26,6 +26,35 @@ def origin(url):
     return f"{parts.scheme}://{parts.netloc}" if parts.scheme and parts.netloc else ""
 
 
+MAX_LINE_ITEMS = 10
+
+
+def parse_line_items(raw, amount):
+    """Validate the optional breakdown of a session. Returns a list of {"label", "amount"}."""
+    if raw in (None, ""):
+        return []
+    if not isinstance(raw, list) or len(raw) > MAX_LINE_ITEMS:
+        raise GatewayError(f"line_items must be a list of at most {MAX_LINE_ITEMS} items.")
+
+    items, total = [], Decimal("0.00")
+    for item in raw:
+        if not isinstance(item, dict):
+            raise GatewayError("Each line item must be an object with a label and an amount.")
+        label = str(item.get("label", "")).strip()[:80]
+        try:
+            item_amount = Decimal(str(item.get("amount"))).quantize(Decimal("0.01"))
+        except (InvalidOperation, TypeError):
+            raise GatewayError("Each line item needs an amount such as \"0.20\".")
+        if not label or item_amount < 0:
+            raise GatewayError("Each line item needs a label and an amount of at least 0.00.")
+        items.append({"label": label, "amount": str(item_amount)})
+        total += item_amount
+
+    if total != amount:
+        raise GatewayError(f"The line items add up to {total}, not to the amount {amount}.")
+    return items
+
+
 def create_session(merchant, data):
     """Create (or return the identical open) checkout session. Returns (session, created)."""
     if not isinstance(data, dict):
@@ -51,6 +80,7 @@ def create_session(merchant, data):
     for name, url in (("success_url", success_url), ("cancel_url", cancel_url)):
         if origin(url) not in settings.ALLOWED_RETURN_ORIGINS:
             raise GatewayError(f"{name} must point to an allowed merchant site.")
+    line_items = parse_line_items(data.get("line_items"), amount)
 
     now = timezone.now()
     with transaction.atomic():
@@ -76,6 +106,7 @@ def create_session(merchant, data):
             amount=amount,
             currency=currency,
             description=description,
+            line_items=line_items,
             success_url=success_url,
             cancel_url=cancel_url,
             expires_at=now + timedelta(minutes=settings.CHECKOUT_SESSION_MINUTES),
@@ -104,6 +135,7 @@ def session_json(session, base_url=""):
         "amount": str(session.amount),
         "currency": session.currency,
         "description": session.description,
+        "line_items": session.line_items,
         "created": int(session.created_at.timestamp()),
         "expires_at": int(session.expires_at.timestamp()),
         "payment": None if payment is None else {

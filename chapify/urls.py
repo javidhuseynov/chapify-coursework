@@ -15,6 +15,8 @@ urlpatterns = [
     path("api/printer/jobs/<int:job_id>/document/", printer_api.job_document, name="printer_api_document"),
     path("api/printer/jobs/<int:job_id>/complete/", printer_api.complete_job, name="printer_api_complete"),
     path("api/printer/jobs/<int:job_id>/fail/", printer_api.fail_job, name="printer_api_fail"),
+    path("api/printer/scans/", printer_api.waiting_scans, name="printer_api_scans"),
+    path("api/printer/scans/<int:scan_id>/upload/", printer_api.upload_scan, name="printer_api_scan_upload"),
     path("api/schema/", ApiSchemaView.as_view(), name="api_schema"),
     path("api/docs/", ApiDocsView.as_view(url_name="api_schema"), name="api_docs"),
     path("", include("printing.urls")),

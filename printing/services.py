@@ -34,7 +34,9 @@ from .models import (
     PrintJob,
     PrintRequest,
     PrintSettings,
+    ScanRequest,
 )
+from .page_ranges import PageRangeError, describe_page_range, normalise_page_range
 
 
 class WorkflowError(Exception):
@@ -121,7 +123,7 @@ def _cancel_open_payment_attempts(print_request):
 # Documents and print requests
 # ---------------------------------------------------------------------------
 
-def store_uploaded_document(user, uploaded_file, page_count, channel="web"):
+def store_uploaded_document(user, uploaded_file, page_count, channel="web", source=Document.SOURCE_UPLOAD):
     """Save an already validated upload (with its counted pages) and audit it."""
     extension = os.path.splitext(uploaded_file.name)[1].lower().lstrip(".")
     original_name = os.path.basename(uploaded_file.name)
@@ -134,18 +136,22 @@ def store_uploaded_document(user, uploaded_file, page_count, channel="web"):
             file_type=extension,
             file_size=uploaded_file.size,
             page_count=page_count,
+            source=source,
             validation_status=Document.STATUS_VALID,
         )
         # Record the name the storage actually used (it may add a suffix).
         document.temporary_storage_path = document.file.name
         document.save(update_fields=["temporary_storage_path"])
 
-        label = "API document" if channel == "api" else "Document"
-        audit(
-            AuditLog.EVENT_DOCUMENT_UPLOADED,
-            f"{label} uploaded: {document.file_name} ({document.file_size} bytes).",
-            user=user,
-        )
+        if source == Document.SOURCE_SCAN:
+            label = "Scanned document"
+        else:
+            label = "API document" if channel == "api" else "Document"
+            audit(
+                AuditLog.EVENT_DOCUMENT_UPLOADED,
+                f"{label} uploaded: {document.file_name} ({document.file_size} bytes).",
+                user=user,
+            )
         audit(
             AuditLog.EVENT_DOCUMENT_VALIDATED,
             f"{label} passed validation: {document.file_name} is a readable PDF with {page_count} page(s).",
@@ -175,12 +181,15 @@ def ensure_document_can_be_used(document):
 @dataclass
 class PrintOptions:
     """Settings chosen by the user. The page count is NOT one of them: it comes
-    from the uploaded PDF (Document.page_count)."""
+    from the PDF (Document.page_count); the user only chooses which of those
+    pages to print (page_range, empty = all)."""
 
     copies: int
     color_mode: str
     paper_format: str
     duplex_mode: str
+    page_range: str = ""
+    output: str = PrintRequest.OUTPUT_PRINT
 
     @classmethod
     def from_cleaned_data(cls, data):
@@ -189,7 +198,38 @@ class PrintOptions:
             color_mode=data["color_mode"],
             paper_format=data["paper_format"],
             duplex_mode=data["duplex_mode"],
+            page_range=data.get("page_range") or "",
+            output=data.get("output") or PrintRequest.OUTPUT_PRINT,
         )
+
+
+def check_options(document, options):
+    """Validate the options against the document.
+
+    Returns (normalised page range, number of selected pages).
+    """
+    if options.output not in dict(PrintRequest.OUTPUT_CHOICES):
+        raise WorkflowError("Unknown output. Choose printed copies, a digital copy, or both.")
+
+    if options.output != PrintRequest.OUTPUT_PRINT and not document.is_scan:
+        raise WorkflowError(
+            "A digital copy is offered only for scanned paper documents; your uploaded PDF already is one."
+        )
+
+    try:
+        return normalise_page_range(options.page_range, document.page_count)
+    except PageRangeError as error:
+        raise WorkflowError(str(error)) from None
+
+
+def describe_request(print_request):
+    """One line for audit entries: output, pages, copies and price."""
+    settings_ = print_request.settings
+    selection = describe_page_range(settings_.page_range, print_request.document.page_count)
+    output = dict(PrintRequest.OUTPUT_CHOICES)[print_request.output].lower()
+    copies = f", copies: {settings_.copies}" if print_request.prints_copies else ""
+    scan = f", scan fee: {print_request.scan_fee} EUR" if print_request.scan_fee else ""
+    return f"Output: {output}. Pages: {selection}{copies}{scan}, total price: {print_request.total_price} EUR."
 
 
 def create_print_request(user, document, options, channel="web"):
@@ -198,18 +238,21 @@ def create_print_request(user, document, options, channel="web"):
 
     with transaction.atomic():
         ensure_document_can_be_used(document)
+        page_range, selected_pages = check_options(document, options)
 
         print_settings = PrintSettings.objects.create(
             copies=options.copies,
             color_mode=options.color_mode,
             paper_format=options.paper_format,
             duplex_mode=options.duplex_mode,
+            page_range=page_range,
         )
         print_request = PrintRequest(
             user=user,
             document=document,
             settings=print_settings,
-            document_pages=document.page_count,
+            output=options.output,
+            document_pages=selected_pages,
             status=PrintRequest.STATUS_AWAITING_PAYMENT,
         )
         print_request.calculate_price()
@@ -218,10 +261,7 @@ def create_print_request(user, document, options, channel="web"):
         prefix = "API print request" if channel == "api" else "Print request"
         audit(
             AuditLog.EVENT_PRINT_REQUEST_CREATED,
-            (
-                f"{prefix} #{print_request.pk} created. Pages: {print_request.document_pages}, "
-                f"copies: {print_settings.copies}, total price: {print_request.total_price} EUR."
-            ),
+            f"{prefix} #{print_request.pk} created. {describe_request(print_request)}",
             user=user,
             print_request=print_request,
         )
@@ -231,16 +271,21 @@ def create_print_request(user, document, options, channel="web"):
 
 def update_print_request(print_request, options, user):
     with transaction.atomic():
-        print_request = PrintRequest.objects.select_related("settings").get(pk=print_request.pk)
+        print_request = PrintRequest.objects.select_related("settings", "document").get(pk=print_request.pk)
 
         if not print_request.is_open:
             raise WorkflowError("Only requests that have not been paid can be edited.")
+
+        page_range, selected_pages = check_options(print_request.document, options)
 
         print_settings = print_request.settings
         print_settings.copies = options.copies
         print_settings.color_mode = options.color_mode
         print_settings.paper_format = options.paper_format
         print_settings.duplex_mode = options.duplex_mode
+        print_settings.page_range = page_range
+        print_request.output = options.output
+        print_request.document_pages = selected_pages
 
         new_total = print_request.calculate_price()
 
@@ -249,6 +294,9 @@ def update_print_request(print_request, options, user):
             pk=print_request.pk,
             status__in=PrintRequest.OPEN_STATUSES,
         ).update(
+            output=print_request.output,
+            document_pages=selected_pages,
+            scan_fee=print_request.scan_fee,
             total_price=new_total,
             updated_at=timezone.now(),
         )
@@ -262,10 +310,7 @@ def update_print_request(print_request, options, user):
 
         audit(
             AuditLog.EVENT_PRINT_REQUEST_UPDATED,
-            (
-                f"User updated print request #{print_request.pk}. Pages: {print_request.document_pages}, "
-                f"copies: {options.copies}, total price: {new_total} EUR."
-            ),
+            f"User updated print request #{print_request.pk}. {describe_request(print_request)}",
             user=user,
             print_request=print_request,
         )
@@ -459,7 +504,17 @@ def apply_payment_notification(data):
                     user=print_request.user,
                     print_request=print_request,
                 )
-                _queue_print_job(print_request)
+                if print_request.prints_copies:
+                    _queue_print_job(print_request)
+                else:
+                    # Digital copy only: nothing to print, the copy is ready now.
+                    transition(print_request, PrintRequest.STATUS_COMPLETED)
+                    audit(
+                        AuditLog.EVENT_PRINT_REQUEST_UPDATED,
+                        f"Digital copy of request #{print_request.pk} is ready for download (no printing).",
+                        user=print_request.user,
+                        print_request=print_request,
+                    )
                 result = "confirmed"
             else:
                 transition(print_request, PrintRequest.STATUS_PAYMENT_REJECTED)
@@ -509,12 +564,18 @@ def is_uuid(value):
 # ---------------------------------------------------------------------------
 
 def _queue_print_job(print_request):
-    printer = (
-        Printer.objects
-        .filter(printer_status=Printer.STATUS_AVAILABLE)
-        .order_by("id")
-        .first()
-    )
+    available = Printer.objects.filter(printer_status=Printer.STATUS_AVAILABLE)
+    printer = None
+
+    # Copies of a scanned document come out of the printer that scanned it,
+    # where the student is waiting (if that printer can print right now).
+    scan = getattr(print_request.document, "scan_request", None) if print_request.document.is_scan else None
+    if scan is not None and scan.printer_id:
+        printer = available.filter(pk=scan.printer_id).first()
+
+    if printer is None:
+        printer = available.order_by("id").first()
+
     job = PrintJob.objects.create(
         print_request=print_request,
         printer=printer,
@@ -666,10 +727,11 @@ def finish_print_job(job, success, failure_reason="", actor=None):
             user=actor,
             print_request=print_request,
         )
-        if success:
+        if success and not print_request.has_digital_copy:
             _delete_document_file(print_request, actor, "print job completed")
-        # A failed job keeps its file so that an administrator can retry it;
-        # cleanup_documents removes it after the retention period.
+        # A failed job keeps its file so that an administrator can retry it, and
+        # a digital copy stays downloadable; cleanup_documents removes both
+        # after the retention period.
 
     return job
 
@@ -706,6 +768,160 @@ def retry_print_job(job, actor):
 
     job.refresh_from_db()
     return job
+
+
+# ---------------------------------------------------------------------------
+# Scanning paper documents
+# ---------------------------------------------------------------------------
+
+def scanners():
+    """Printers that can scan: those connected to a print station (it has the scanner)."""
+    return Printer.objects.exclude(station_key_hash="").order_by("printer_name", "id")
+
+
+def create_scan_request(user, printer, channel="web"):
+    """The user wants to scan paper at ``printer``."""
+    with transaction.atomic():
+        printer = Printer.objects.filter(pk=printer.pk).first()
+
+        if printer is None or not printer.has_station:
+            raise WorkflowError("This printer has no scanner. Choose another printer.")
+
+        if printer.printer_status == Printer.STATUS_OFFLINE:
+            raise WorkflowError(f"{printer.printer_name} is offline right now. Choose another printer.")
+
+        waiting = ScanRequest.objects.filter(user=user, status=ScanRequest.STATUS_WAITING).count()
+        if waiting >= settings.SCAN_MAX_WAITING_PER_USER:
+            raise WorkflowError(
+                "You already have scans waiting. Finish or cancel them before you start another one."
+            )
+
+        scan = ScanRequest.objects.create(user=user, printer=printer)
+        via = " (API)" if channel == "api" else ""
+        audit(
+            AuditLog.EVENT_SCAN_REQUESTED,
+            f"Scan #{scan.pk} requested{via} at {printer.printer_name} ({printer.location}).",
+            user=user,
+        )
+
+    return scan
+
+
+def cancel_scan_request(scan, user, reason="cancelled by the user"):
+    with transaction.atomic():
+        new_status = ScanRequest.STATUS_CANCELLED if user is not None else ScanRequest.STATUS_EXPIRED
+        updated = ScanRequest.objects.filter(pk=scan.pk, status=ScanRequest.STATUS_WAITING).update(
+            status=new_status, updated_at=timezone.now()
+        )
+
+        if not updated:
+            raise WorkflowError("This scan is no longer waiting, so it cannot be cancelled.")
+
+        audit(AuditLog.EVENT_SCAN_CANCELLED, f"Scan #{scan.pk} was {reason}.", user=user or scan.user)
+
+    scan.refresh_from_db()
+    return scan
+
+
+def waiting_scans(printer):
+    return (
+        ScanRequest.objects
+        .filter(printer=printer, status=ScanRequest.STATUS_WAITING)
+        .select_related("user")
+        .order_by("created_at", "id")
+    )
+
+
+def attach_scan(scan, printer, uploaded_file, page_count):
+    """The print station of ``printer`` scanned the paper for ``scan``.
+
+    ``uploaded_file`` has already been validated (a readable PDF with
+    ``page_count`` pages). It becomes a Document of the scan's owner.
+    """
+    with transaction.atomic():
+        claimed = ScanRequest.objects.filter(
+            pk=scan.pk,
+            printer=printer,
+            status=ScanRequest.STATUS_WAITING,
+        ).update(status=ScanRequest.STATUS_SCANNED, scanned_at=timezone.now(), updated_at=timezone.now())
+
+        if not claimed:
+            raise WorkflowError("This scan is not waiting at this printer (cancelled, expired or already scanned).")
+
+        scan.refresh_from_db()
+        stamp = timezone.localtime(scan.scanned_at).strftime("%Y-%m-%d_%H-%M")
+        uploaded_file.name = f"scan_{scan.pk}_{stamp}.pdf"
+        document = store_uploaded_document(scan.user, uploaded_file, page_count, source=Document.SOURCE_SCAN)
+        scan.document = document
+        scan.save(update_fields=["document"])
+        audit(
+            AuditLog.EVENT_DOCUMENT_SCANNED,
+            (
+                f"Scan #{scan.pk}: {printer.printer_name} scanned {page_count} page(s) "
+                f"for {scan.user.username} ({document.file_name}, {document.file_size} bytes)."
+            ),
+            user=scan.user,
+        )
+
+    return scan
+
+
+# ---------------------------------------------------------------------------
+# Digital copies
+# ---------------------------------------------------------------------------
+
+def digital_copy(print_request, user, channel="web"):
+    """Return (file name, PDF bytes) of a paid digital copy and audit the download.
+
+    The copy contains the selected pages only.
+    """
+    print_request = PrintRequest.objects.select_related("document", "settings").get(pk=print_request.pk)
+
+    if not print_request.has_digital_copy:
+        raise WorkflowError("This request does not include a digital copy.")
+
+    if print_request.status not in PrintRequest.DIGITAL_COPY_STATUSES:
+        raise WorkflowError("The digital copy is available after the payment is confirmed.")
+
+    document = print_request.document
+    if not document.has_file():
+        raise WorkflowError(
+            f"The digital copy is no longer available: files are kept for {settings.DOCUMENT_RETENTION_HOURS} hours."
+        )
+
+    with document.file.open("rb") as handle:
+        content = handle.read()
+
+    if print_request.settings.page_range:
+        content = extract_pages(content, print_request.settings.page_range, document.page_count)
+
+    via = " through the API" if channel == "api" else ""
+    audit(
+        AuditLog.EVENT_DIGITAL_COPY_DOWNLOADED,
+        f"Digital copy of request #{print_request.pk} downloaded{via} ({len(content)} bytes).",
+        user=user,
+        print_request=print_request,
+    )
+    return f"chapify_request_{print_request.pk}.pdf", content
+
+
+def extract_pages(pdf_content, page_range, page_count):
+    """A new PDF that contains only the pages in ``page_range``."""
+    import io
+
+    from pypdf import PdfReader, PdfWriter
+
+    from .page_ranges import parse_page_range
+
+    reader = PdfReader(io.BytesIO(pdf_content), strict=False)
+    if reader.is_encrypted:
+        reader.decrypt("")
+    writer = PdfWriter()
+    for number in parse_page_range(page_range, page_count):
+        writer.add_page(reader.pages[number - 1])
+    buffer = io.BytesIO()
+    writer.write(buffer)
+    return buffer.getvalue()
 
 
 # ---------------------------------------------------------------------------
@@ -849,7 +1065,17 @@ def cleanup_documents(older_than_hours=None, dry_run=False, now=None):
     """Apply the retention policy (NFR-10). Returns a summary dict."""
     hours = settings.DOCUMENT_RETENTION_HOURS if older_than_hours is None else older_than_hours
     cutoff = (now or timezone.now()) - timedelta(hours=hours)
-    summary = {"expired_requests": 0, "orphan_files": 0, "terminal_files": 0}
+    summary = {"expired_requests": 0, "orphan_files": 0, "terminal_files": 0, "expired_scans": 0}
+
+    # 0. Scans nobody performed (the student left the printer).
+    scan_cutoff = (now or timezone.now()) - timedelta(minutes=settings.SCAN_WAIT_MINUTES)
+    for scan in ScanRequest.objects.filter(status=ScanRequest.STATUS_WAITING, created_at__lt=scan_cutoff):
+        summary["expired_scans"] += 1
+        if not dry_run:
+            try:
+                cancel_scan_request(scan, None, reason=f"expired (not scanned within {settings.SCAN_WAIT_MINUTES} minutes)")
+            except WorkflowError:
+                summary["expired_scans"] -= 1
 
     # 1. Requests that were never paid: expire (cancel) them.
     stale_requests = PrintRequest.objects.filter(
@@ -885,10 +1111,15 @@ def cleanup_documents(older_than_hours=None, dry_run=False, now=None):
                 )
 
     # 3. Finished requests must not keep files. Failed requests keep theirs
-    #    for the retention period so that the job can be retried.
+    #    for the retention period so that the job can be retried, and so do
+    #    completed requests with a digital copy, so that it can be downloaded.
+    keeps_file_for_a_while = Q(status=PrintRequest.STATUS_FAILED) | Q(
+        status=PrintRequest.STATUS_COMPLETED,
+        output__in=[PrintRequest.OUTPUT_DIGITAL, PrintRequest.OUTPUT_PRINT_AND_DIGITAL],
+    )
     finished_requests = PrintRequest.objects.filter(
-        Q(status__in=[PrintRequest.STATUS_COMPLETED, PrintRequest.STATUS_CANCELLED])
-        | Q(status=PrintRequest.STATUS_FAILED, updated_at__lt=cutoff)
+        (Q(status__in=[PrintRequest.STATUS_COMPLETED, PrintRequest.STATUS_CANCELLED]) & ~keeps_file_for_a_while)
+        | (keeps_file_for_a_while & Q(updated_at__lt=cutoff))
     ).select_related("document")
     for print_request in finished_requests:
         if print_request.document.has_file():

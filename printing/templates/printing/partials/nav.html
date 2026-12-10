@@ -17,6 +17,7 @@
   {% else %}
   <div class="nav-group">
     <a href="{% url 'upload_document' %}" {% current 'upload_document' 'print_settings' %}>Print a document</a>
+    <a href="{% url 'scan_start' %}" {% current 'scan_start' 'scan_status' %}>Scan a paper document</a>
     <a href="{% url 'home' %}" {% current 'home' %}>Home</a>
     <a href="{% url 'request_history' %}" {% current 'request_history' 'request_status' 'payment' 'edit_print_request' 'cancel_print_request' %}>My requests</a>
   </div>
