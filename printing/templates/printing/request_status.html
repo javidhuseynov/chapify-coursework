@@ -33,7 +33,24 @@
   </div>
 
   <aside>
-    <section class="sheet">
+    {% if print_request.has_digital_copy %}
+    <section class="sheet digital-copy">
+      <h3>Digital copy</h3>
+      {% if print_request.digital_copy_available %}
+        <p class="small muted">PDF with {{ page_selection }}. It is kept for {{ retention_hours }} hours, then deleted.</p>
+        <a class="btn btn-primary" href="{% url 'download_digital_copy' print_request.id %}">Download PDF</a>
+      {% elif print_request.status in "AWAITING_PAYMENT PAYMENT_REJECTED" %}
+        <p class="small muted">Available as soon as your payment is confirmed.</p>
+      {% elif print_request.status == "CANCELLED" %}
+        <p class="small muted">Not available: the request was cancelled.</p>
+      {% else %}
+        <p class="small muted">No longer available: files are deleted after {{ retention_hours }} hours.</p>
+      {% endif %}
+    </section>
+    {% endif %}
+
+    {% if print_request.prints_copies %}
+    <section class="sheet{% if print_request.has_digital_copy %} section{% endif %}">
       <h3>Print job</h3>
       {% if print_job %}
         <table class="kv">
@@ -44,7 +61,9 @@
       {% else %}
         <p class="small muted">A print job is created after your payment is confirmed.</p>
       {% endif %}
+      <p class="small subtle">{{ page_selection|capfirst }}{% if print_request.settings.copies > 1 %}, {{ print_request.settings.copies }} copies{% endif %}.</p>
     </section>
+    {% endif %}
 
     <section class="sheet section">
       <h3>Payment</h3>

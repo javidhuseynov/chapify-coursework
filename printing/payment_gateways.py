@@ -149,6 +149,45 @@ def _amount(value):
         raise InvalidWebhook("invalid amount")
 
 
+def checkout_details(payment):
+    """(description, line items) shown to the payer on the checkout page.
+
+    The items split the amount into the scan fee and the print fee, so the
+    payer sees what they pay for; they always add up to payment.amount.
+    """
+    print_request = payment.print_request
+    settings_ = print_request.settings
+    document = print_request.document
+    items = []
+
+    if print_request.scan_fee:
+        items.append({
+            "label": f"Scanning, {document.page_count} page{'s' if document.page_count != 1 else ''}",
+            "amount": str(print_request.scan_fee),
+        })
+    if print_request.prints_copies:
+        pages = print_request.document_pages
+        colour = "colour" if settings_.color_mode == "COLOR" else "black and white"
+        sides = "double-sided" if settings_.duplex_mode == "DOUBLE_SIDED" else "one-sided"
+        items.append({
+            "label": (
+                f"Printing, {pages} page{'s' if pages != 1 else ''} x {settings_.copies} "
+                f"cop{'ies' if settings_.copies != 1 else 'y'}, {colour}, {settings_.paper_format}, {sides}"
+            ),
+            "amount": str(print_request.print_fee),
+        })
+
+    if items and sum(Decimal(item["amount"]) for item in items) != payment.amount:
+        items = []  # settings changed after this payment attempt was created: show the total only
+
+    what = {
+        print_request.OUTPUT_PRINT: "printing",
+        print_request.OUTPUT_DIGITAL: "scan to digital copy",
+        print_request.OUTPUT_PRINT_AND_DIGITAL: "scan, digital copy and printing",
+    }[print_request.output]
+    return f"Chapify request #{print_request.pk}: {what}", items
+
+
 # --- Chapify Pay (gateway_service/) ----------------------------------------------------
 
 class ChapifyPayGateway:
@@ -164,6 +203,7 @@ class ChapifyPayGateway:
         return {"Authorization": f"Bearer {self.api_key}", "Accept": "application/json"}
 
     def create_checkout(self, payment, success_url, cancel_url):
+        description, items = checkout_details(payment)
         status, data = http_request(
             "POST",
             f"{self.base_url}/v1/checkout/sessions",
@@ -172,7 +212,8 @@ class ChapifyPayGateway:
                 "merchant_reference": str(payment.reference),
                 "amount": str(payment.amount),
                 "currency": payment.currency,
-                "description": f"Chapify print request #{payment.print_request_id}",
+                "description": description,
+                "line_items": items,
                 "success_url": success_url,
                 "cancel_url": cancel_url,
             },
@@ -238,6 +279,7 @@ class StripeGateway:
         return {"Authorization": f"Bearer {self.secret_key}", "Stripe-Version": "2024-06-20"}
 
     def create_checkout(self, payment, success_url, cancel_url):
+        description, _ = checkout_details(payment)
         cents = int((payment.amount * 100).to_integral_value())
         form = [
             ("mode", "payment"),
@@ -246,7 +288,7 @@ class StripeGateway:
             ("line_items[0][quantity]", "1"),
             ("line_items[0][price_data][currency]", payment.currency.lower()),
             ("line_items[0][price_data][unit_amount]", str(cents)),
-            ("line_items[0][price_data][product_data][name]", f"Chapify print request #{payment.print_request_id}"),
+            ("line_items[0][price_data][product_data][name]", description),
             # Stripe replaces {CHECKOUT_SESSION_ID} with the session id.
             ("success_url", f"{success_url}&session_id={{CHECKOUT_SESSION_ID}}"),
             ("cancel_url", cancel_url),

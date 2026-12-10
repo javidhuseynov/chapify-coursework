@@ -9,29 +9,23 @@ the data are realistic.
     python manage.py seed_demo --password MyDemoPass123
 """
 
-import io
 import secrets
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management.base import BaseCommand, CommandError
-from pypdf import PdfWriter
-
 from printing import services
-from printing.models import Printer, Profile
+from printing.models import Printer, Profile, ScanRequest
+from printing.sample_pdf import numbered_pdf
 from printing.validators import inspect_uploaded_document
 
 DEMO_USERNAMES = ("demo_admin", "demo_student", "demo_student2")
 
 
 def make_pdf(name, pages):
-    writer = PdfWriter()
-    for _ in range(pages):
-        writer.add_blank_page(width=595, height=842)
-    buffer = io.BytesIO()
-    writer.write(buffer)
-    return SimpleUploadedFile(name, buffer.getvalue(), content_type="application/pdf")
+    """A PDF with the file name and a page number on every page (visible in previews)."""
+    return SimpleUploadedFile(name, numbered_pdf(pages, title=name), content_type="application/pdf")
 
 
 class Command(BaseCommand):
@@ -108,12 +102,26 @@ class Command(BaseCommand):
         declined = new_request(student2, "poster.pdf", 1, color_mode="COLOR", paper_format="A3")
         gateway(declined, student2, "DECLINED")
 
-        # 5. Waiting for payment.
-        new_request(student, "reading_list.pdf", 5, duplex_mode="DOUBLE_SIDED")
+        # 5. Waiting for payment, only some pages selected.
+        new_request(student, "reading_list.pdf", 5, duplex_mode="DOUBLE_SIDED", page_range="1-3")
 
         # 6. Cancelled by the user.
         cancelled = new_request(student2, "old_version.pdf", 8)
         services.cancel_print_request(cancelled, student2)
+
+        # 7. A paper document scanned at the library printer, paid as a digital copy.
+        scan = ScanRequest.objects.create(user=student, printer=printer)
+        scanned = make_pdf("scan.pdf", 4)
+        services.attach_scan(scan, printer, scanned, inspect_uploaded_document(scanned))
+        scan.refresh_from_db()
+        digital = services.create_print_request(
+            student,
+            scan.document,
+            services.PrintOptions(
+                copies=1, color_mode="BW", paper_format="A4", duplex_mode="ONE_SIDED", output="DIGITAL"
+            ),
+        )
+        gateway(digital, student, "APPROVED")
 
         self.stdout.write(self.style.SUCCESS("Demo data created."))
         self.stdout.write("Accounts (all with the same password):")
@@ -122,5 +130,5 @@ class Command(BaseCommand):
         self.stdout.write(f"Password: {password}")
         self.stdout.write(
             "Requests: completed, failed (retry on the dashboard), queued, payment declined, "
-            "awaiting payment, cancelled."
+            "awaiting payment (pages 1-3 only), cancelled, scanned document paid as a digital copy."
         )

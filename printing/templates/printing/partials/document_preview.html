@@ -1,0 +1,9 @@
+{% comment %}The user's own document, shown by the browser's PDF viewer. Needs: document.{% endcomment %}
+<section class="sheet preview-panel" aria-labelledby="preview-title">
+  <div class="preview-head">
+    <h3 id="preview-title">{% if document.is_scan %}Your scan{% else %}Your document{% endif %}</h3>
+    <a class="small" href="{% url 'document_preview' document.id %}" target="_blank" rel="noopener">Open in a new tab</a>
+  </div>
+  <iframe class="pdf-frame" src="{% url 'document_preview' document.id %}" title="Preview of {{ document.file_name }}" loading="lazy"></iframe>
+  <p class="small subtle">Use the page numbers shown in the viewer to choose pages.</p>
+</section>

@@ -313,7 +313,7 @@ class PrintStationProgramTests(LiveServerTestCase):
         self.assertNotIn("%PDF", receipts[0].read_text())
         self.assertTrue(any(kind == "progress" for kind, _ in events))
         self.printer.refresh_from_db()
-        self.assertEqual(self.printer.station_info, "Chapify Print Station 1.0.0")
+        self.assertEqual(self.printer.station_info, "Chapify Print Station 1.1.0")
 
     def test_jam_is_reported_and_station_waits_for_the_operator(self):
         station, device, _ = self.station()
@@ -330,6 +330,36 @@ class PrintStationProgramTests(LiveServerTestCase):
         device.clear_jam()
         self.assertEqual(station.run_once(), 1)
         self.assertEqual(PrintJob.objects.get(print_request=self.requests[1]).job_status, PrintJob.STATUS_COMPLETED)
+
+    def test_station_scans_for_the_waiting_student(self):
+        from printing.models import ScanRequest
+        from printing.sample_pdf import numbered_pdf
+
+        station, _, events = self.station()
+        station.run_once()  # prints the queue and reports the printer as available
+        scan = services.create_scan_request(self.user, self.printer)
+        original = self.receipts / "paper.pdf"
+        original.write_bytes(numbered_pdf(3))
+
+        station.queue_scan(original)  # the oldest waiting scan
+        self.assertEqual(station.run_once(), 1)
+
+        scan.refresh_from_db()
+        self.assertEqual(scan.status, ScanRequest.STATUS_SCANNED)
+        self.assertEqual((scan.document.page_count, scan.document.source), (3, "SCAN"))
+        receipt = json.loads((self.receipts / f"scan-{scan.id}.json").read_text())
+        self.assertEqual((receipt["owner"], receipt["pages"]), (self.user.username, 3))
+        self.assertTrue(any(kind == "scan_finished" and data["success"] for kind, data in events))
+        self.assertEqual(station.waiting_scans, [])
+
+    def test_scan_without_a_waiting_request_does_nothing(self):
+        station, _, events = self.station()
+        original = self.receipts / "paper.pdf"
+        original.write_bytes(b"%PDF-1.4 test")
+        station.queue_scan(original)
+        station.heartbeat()
+        station.process_scans()
+        self.assertTrue(any(kind == "scan_finished" and not data["success"] for kind, data in events))
 
     def test_wrong_key_means_not_connected(self):
         station, _, _ = self.station()

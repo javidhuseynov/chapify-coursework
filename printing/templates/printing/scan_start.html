@@ -1,0 +1,57 @@
+{% extends "printing/base.html" %}
+{% load chapify %}
+
+{% block title %}Scan a paper document{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Scan a paper document</h1>
+    <p>Scan your pages at a printer, then choose a digital copy (PDF), more printed copies, or both.</p>
+  </div>
+</div>
+
+<div class="grid grid-main-side">
+  <div>
+    {% if waiting_scans %}
+    <div class="notice notice-info">
+      <p>You already have a scan waiting:
+        {% for scan in waiting_scans %}<a href="{% url 'scan_status' scan.id %}">scan #{{ scan.id }}{% if scan.printer %} at {{ scan.printer.printer_name }}{% endif %}</a>{% if not forloop.last %}, {% endif %}{% endfor %}.
+      </p>
+    </div>
+    {% endif %}
+
+    {% if has_scanners %}
+    <form method="post" class="sheet" novalidate>
+      {% csrf_token %}
+      <fieldset class="choices field choices-stacked{% if form.printer.errors %} has-error{% endif %}">
+        <legend>{{ form.printer.label }}</legend>
+        {% for radio in form.printer %}
+          <label class="choice">{{ radio.tag }}<span>{{ radio.choice_label }}</span></label>
+        {% endfor %}
+        {{ form.printer.errors }}
+      </fieldset>
+      <div class="btn-row">
+        <button type="submit" class="btn btn-primary btn-lg">Start scanning</button>
+        <a class="btn btn-quiet" href="{% url 'home' %}">Not now</a>
+      </div>
+    </form>
+    {% else %}
+    <div class="sheet empty">
+      <h3>No printer can scan right now</h3>
+      <p>Scanning needs a printer with a connected print station. Ask the staff, or <a href="{% url 'upload_document' %}">upload a PDF</a> instead.</p>
+    </div>
+    {% endif %}
+  </div>
+
+  <aside class="sheet">
+    <h3>How scanning works</h3>
+    <ol class="small muted steps-list">
+      <li>Choose the printer you are standing at and press Start scanning.</li>
+      <li>Put your pages on the scanner. The printer's screen shows your scan; it is started there.</li>
+      <li>This page shows the scanned pages. Choose a digital copy, printed copies, or both, and pay.</li>
+    </ol>
+    <p class="small muted">Scanning costs {{ scan_price }} EUR per page, plus the normal price for printed copies. A scan that is not done within {{ wait_minutes }} minutes is cancelled.</p>
+  </aside>
+</div>
+{% endblock %}

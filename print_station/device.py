@@ -3,10 +3,15 @@
 Models what matters for a self-service printer: it can be switched off,
 runs out of paper and toner, prints at a given speed, and can jam. A jam
 puts the printer in an error state until the operator clears it.
+
+The printer also has a scanner (a multifunction device). Scanning is
+simulated too: the operator chooses a PDF file that stands for the paper on
+the scanner glass, and the scanner "reads" it page by page.
 """
 
 import math
 import random
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -17,6 +22,19 @@ STATUS_ERROR = "ERROR"
 
 # Toner used per printed side, in percent of a full cartridge.
 TONER_PER_SIDE = {"BW": 0.05, "COLOR": 0.12}
+
+
+@dataclass
+class ScanOutcome:
+    success: bool
+    reason: str = ""
+    content: bytes = b""
+    pages: int = 0
+
+
+def estimate_pages(pdf):
+    """Rough page count of a PDF, for the scan progress bar only (Chapify counts exactly)."""
+    return max(1, len(re.findall(rb"/Type\s*/Page(?![a-zA-Z])", pdf)))
 
 
 @dataclass
@@ -47,6 +65,7 @@ class SimulatedPrinter:
         paper_capacity=500,
         toner_percent=100.0,
         seconds_per_page=0.5,
+        seconds_per_scan_page=0.5,
         jam_rate=0.0,
         rng=None,
         sleep=time.sleep,
@@ -55,6 +74,7 @@ class SimulatedPrinter:
         self.paper_sheets = min(paper_sheets, paper_capacity)
         self.toner_percent = float(toner_percent)
         self.seconds_per_page = seconds_per_page
+        self.seconds_per_scan_page = seconds_per_scan_page
         self.jam_rate = jam_rate
         self.rng = rng or random.Random()
         self.sleep = sleep
@@ -152,3 +172,26 @@ class SimulatedPrinter:
                 on_progress(side, sides)
 
         return PrintOutcome(True, "", sides, sheets_used)
+
+    # --- scanning ---------------------------------------------------------------
+
+    def scan(self, original, on_progress=None):
+        """Scan ``original`` (the PDF bytes standing for the paper). Returns a ScanOutcome.
+
+        The scanner works without paper or toner, but not when the device is
+        switched off. ``on_progress(page, total_pages)`` is called per page.
+        """
+        if not self.online:
+            return ScanOutcome(False, "The printer is switched off")
+        if not original.startswith(b"%PDF-"):
+            return ScanOutcome(False, "The chosen file is not a PDF")
+
+        pages = estimate_pages(original)
+        for page in range(1, pages + 1):
+            if not self.online:
+                return ScanOutcome(False, f"Printer was switched off while scanning page {page}")
+            self.sleep(self.seconds_per_scan_page)
+            if on_progress:
+                on_progress(page, pages)
+
+        return ScanOutcome(True, "", original, pages)

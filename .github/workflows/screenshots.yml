@@ -54,6 +54,16 @@ jobs:
           import -window root screenshots/desktop-31-station-printing.png
           sleep 35
           import -window root screenshots/desktop-32-station-done.png
+          # Scanning: a student asks to scan; the window lists the waiting scan.
+          python .github/scripts/screenshots.py screenshots scan-request
+          sleep 14
+          import -window root screenshots/desktop-52-station-scan-waiting.png
+          # The file dialog cannot be driven here, so a second (headless) run scans the sample PDF.
+          CHAPIFY_STATION_KEY=$(cat station.key) python -m print_station --once --scan-file scan_sample.pdf --seconds-per-page 0 --receipts receipts > station-scan.log 2>&1
+          cat station-scan.log
+          python .github/scripts/screenshots.py screenshots scan-result
+          sleep 20
+          import -window root screenshots/desktop-57-station-printed-scan.png
           python .github/scripts/screenshots.py screenshots station-result
           ls receipts
       - name: Print station log

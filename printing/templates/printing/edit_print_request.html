@@ -6,22 +6,21 @@
 <div class="page-head">
   <div>
     <h1>Change settings</h1>
-    <p>{{ print_request.document.file_name }}, {{ print_request.document_pages }} page{{ print_request.document_pages|pluralize }}. Request #{{ print_request.id }}</p>
+    <p>{{ document.file_name }}, {{ document.page_count }} page{{ document.page_count|pluralize }}. Request #{{ print_request.id }}</p>
   </div>
 </div>
 
-<div class="grid grid-main-side">
+<div class="grid grid-settings">
   <form method="post" class="sheet" data-price-form novalidate>
     {% csrf_token %}
-    {% include "printing/partials/settings_fields.html" with pages=print_request.document_pages %}
+    {% include "printing/partials/settings_fields.html" %}
     <div class="btn-row">
       <button type="submit" class="btn btn-primary btn-lg">Save and continue to payment</button>
       <a class="btn btn-quiet" href="{% url 'request_status' print_request.id %}">Keep current settings</a>
     </div>
+    <p class="small subtle section">The page count comes from {% if document.is_scan %}the scan{% else %}your PDF{% endif %}; you choose which of its pages to print. If you had already opened the payment page, that payment is cancelled because the price may change.</p>
   </form>
-  <aside class="sheet">
-    <h3>Good to know</h3>
-    <p class="small muted">The page count comes from your PDF and cannot be changed. If you had already opened the payment page, that payment is cancelled because the price may change.</p>
-  </aside>
+
+  {% if document.has_file %}{% include "printing/partials/document_preview.html" %}{% endif %}
 </div>
 {% endblock %}

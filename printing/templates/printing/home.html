@@ -10,8 +10,37 @@
   </div>
   <div class="page-actions">
     <a class="btn btn-primary btn-lg" href="{% url 'upload_document' %}">Print a document</a>
+    <a class="btn btn-lg" href="{% url 'scan_start' %}">Scan a paper document</a>
   </div>
 </div>
+
+{% if open_scans or scans_to_finish %}
+<section class="section">
+  <h2>Scans</h2>
+  <div class="slip-list">
+    {% for scan in open_scans %}
+    <div class="slip slip-row"><span class="crop"></span>
+      <div>
+        <a class="stretched slip-title" href="{% url 'scan_status' scan.id %}">Scan #{{ scan.id }}</a>
+        <div class="subtle small">Put your pages on the scanner of {{ scan.printer.printer_name|default:"the printer" }}{% if scan.printer %}, {{ scan.printer.location }}{% endif %}</div>
+      </div>
+      <span></span>
+      <span class="status status-wait">Waiting for the scan</span>
+    </div>
+    {% endfor %}
+    {% for scan in scans_to_finish %}
+    <div class="slip slip-row"><span class="crop"></span>
+      <div>
+        <a class="stretched slip-title" href="{% url 'print_settings' scan.document_id %}">Scan #{{ scan.id }}: choose what you need</a>
+        <div class="subtle small">{{ scan.document.page_count }} page{{ scan.document.page_count|pluralize }} scanned {{ scan.scanned_at|date:"j M, H:i" }}</div>
+      </div>
+      <span></span>
+      <span class="status status-ok">Scanned</span>
+    </div>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
 
 <dl class="figures">
   <div class="figure"><dt>Printed pages this month</dt><dd>{{ pages_this_month }}</dd></div>

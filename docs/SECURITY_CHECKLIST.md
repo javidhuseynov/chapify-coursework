@@ -22,9 +22,9 @@ Status: **Present** (implemented before this review), **Added** (implemented in 
 | 13 | Parameterize queries | Present | Django ORM only; no raw SQL anywhere in the code base | code search: no `.raw(`, `.extra(`, `cursor(` |
 | 14 | Validate all input | Present | Django forms / DRF serializers with controlled choices; PDF validation; gateway webhooks validated for signature, timestamp, reference, amount, currency | `test_documents.*`, `test_payments.WebhookTests` |
 | 15 | Escape user content | Present + **Added** | Django template auto-escaping, no `|safe`; `mark_safe` is used once, for a constant `aria-current` attribute with no user input (`printing/templatetags/chapify.py`). **Added:** strict Content-Security-Policy as a second layer (no inline scripts or styles allowed) | `test_security_hardening.SecurityHeaderTests` |
-| 16 | Restrict file uploads | Present + **Added** | PDF only, signature + parser check, 5 MB, 500 pages, no passwords; stored outside any web-served folder. **Added:** requests over 6 MB are refused with HTTP 413 *before* being read | `test_documents.InspectDocumentTests`, `test_security_hardening.RequestSizeLimitTests` |
+| 16 | Restrict file uploads | Present + **Added** | PDF only, signature + parser check, 5 MB, 500 pages, no passwords; stored outside any web-served folder. **Added:** requests over 6 MB are refused with HTTP 413 *before* being read. Scans uploaded by print stations go through the same checks, and only the station of the chosen printer may upload a waiting scan, once | `test_documents.InspectDocumentTests`, `test_security_hardening.RequestSizeLimitTests`, `test_scanning_and_pages.StationScanApiTests` |
 | 17 | Trim API responses | Present + **Added** | Serializers expose explicit fields only (no storage paths, no password data); admin data only for admins. **Added:** with `DEBUG=False` the API returns JSON only (no browsable HTML API) | `printing/serializers.py`, `chapify/settings.py` |
-| 18 | Add security headers | Present + **Added** | Present: `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`, HSTS in HTTPS mode. **Added:** `Content-Security-Policy` (Django built-in, scripts and styles from the app's own origin only, no CDN), `Permissions-Policy` | `test_security_hardening.SecurityHeaderTests` |
+| 18 | Add security headers | Present + **Added** | Present: `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`, HSTS in HTTPS mode. **Added:** `Content-Security-Policy` (Django built-in, scripts and styles from the app's own origin only, no CDN), `Permissions-Policy`. Document previews: pages may frame only Chapify itself and local `blob:` copies (`frame-src 'self' blob:`); the owner-only preview of a stored PDF is the one response that Chapify's own pages may frame (`SAMEORIGIN`, `frame-ancestors 'self'`). A local file is always shown as a PDF (`application/pdf`), never as HTML | `test_security_hardening.SecurityHeaderTests`, `test_scanning_and_pages.DocumentPreviewTests` |
 | 19 | Force HTTPS | Present | `CHAPIFY_HTTPS=True`: HTTPS redirect, secure cookies, HSTS; verified by `check --deploy` in CI | CI step "Production security settings" |
 | 20 | Scan dependencies | **Added** + Manual | `pip-audit` checks `requirements.txt` against known vulnerabilities in CI; Dependabot opens weekly update pull requests (pip and GitHub Actions). Dependabot alerts must be switched on in repository settings | `.github/workflows/tests.yml`, `.github/dependabot.yml` |
 
@@ -52,8 +52,8 @@ GitHub → repository **Settings** → **Advanced Security** (called *Code secur
 
 - **Encrypting uploaded PDFs at rest.** The key would live on the same server as the files, so it
   mainly protects copies of the disk (backups, a stolen drive). Chapify instead minimises what it
-  keeps: files are deleted as soon as the job is printed or cancelled, and abandoned files after
-  24 hours. For a hosted deployment, full-disk encryption at the hosting level gives the same
+  keeps: files are deleted as soon as the job is printed or cancelled, and abandoned files (and
+  digital copies of scans) after 24 hours. For a hosted deployment, full-disk encryption at the hosting level gives the same
   protection without application complexity.
 - **Purging the old key from Git history** - see item 2.
 - **External CAPTCHA** - would need third-party keys and internet access during the defence; the

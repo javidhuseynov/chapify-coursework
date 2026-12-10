@@ -210,19 +210,27 @@ SPECTACULAR_SETTINGS = {
     "TAGS": [
         {"name": "Authentication", "description": "API tokens"},
         {"name": "Print requests", "description": "Upload, price, pay and track print requests"},
+        {"name": "Scanning", "description": "Scan paper documents at a printer (digital copy or more printed copies)"},
         {"name": "Administration", "description": "Administrator-only views (ADMIN role)"},
         {"name": "Print stations", "description": "Used by the print station application (printer key)"},
     ],
 }
 
 
-# Uploaded documents. Stored outside any web-served folder; Chapify never
-# exposes them through a URL.
+# Uploaded and scanned documents. Stored outside any web-served folder; only
+# views that check ownership (preview, digital copy) or the printer key
+# (print station download) read them.
 MEDIA_ROOT = BASE_DIR / "private_media"
 
 # Documents of requests that are abandoned (never paid) are removed after this
-# many hours by "python manage.py cleanup_documents".
+# many hours by "python manage.py cleanup_documents". Digital copies of scans
+# can be downloaded for the same time.
 DOCUMENT_RETENTION_HOURS = env_int("CHAPIFY_DOCUMENT_RETENTION_HOURS", 24)
+
+# Scanning: a scan request waits this long for the paper to be scanned at the
+# printer, and a user may have this many waiting scan requests at once.
+SCAN_WAIT_MINUTES = env_int("CHAPIFY_SCAN_WAIT_MINUTES", 30)
+SCAN_MAX_WAITING_PER_USER = 3
 
 
 # Payment gateway (printing/payment_gateways.py).
@@ -314,6 +322,9 @@ SECURE_CSP = {
     "font-src": [CSP.SELF],
     "connect-src": [CSP.SELF],
     "object-src": [CSP.NONE],
+    # Document previews: the user's own PDF from Chapify ('self') or, before
+    # uploading, a local copy of the chosen file (blob:), shown by the browser.
+    "frame-src": [CSP.SELF, "blob:"],
     "base-uri": [CSP.NONE],
     # The "Pay" form redirects the browser to the gateway's checkout page.
     "form-action": [CSP.SELF, PAYMENT_CHECKOUT_ORIGIN],

@@ -1,27 +1,52 @@
-{% comment %}Print settings fields, shared by the new-request and edit pages.{% endcomment %}
-<div class="field{% if form.copies.errors %} has-error{% endif %}">
-  <label for="{{ form.copies.id_for_label }}">Copies</label>
-  {{ form.copies }}
-  {{ form.copies.errors }}
+{% comment %}Print settings fields, shared by the new-request and edit pages.
+  Needs: form, document, estimate, pricing_data.{% endcomment %}
+{% if form.non_field_errors %}<div class="notice notice-error">{{ form.non_field_errors|join:" " }}</div>{% endif %}
+
+{% if form.output %}
+<fieldset class="choices field choices-stacked" data-output>
+  <legend>{{ form.output.label }}</legend>
+  {% for radio in form.output %}<label class="choice">{{ radio.tag }}<span>{{ radio.choice_label }}</span></label>{% endfor %}
+  {{ form.output.errors }}
+</fieldset>
+{% endif %}
+
+<fieldset class="choices field{% if form.page_range.errors %} has-error{% endif %}" data-page-selection>
+  <legend>Pages <span class="subtle">(the document has {{ document.page_count }})</span></legend>
+  {% for radio in form.page_choice %}<label class="choice">{{ radio.tag }}<span>{{ radio.choice_label }}</span></label>{% endfor %}
+  <div class="page-range" data-page-range>
+    <label class="visually-hidden" for="{{ form.page_range.id_for_label }}">{{ form.page_range.label }}</label>
+    {{ form.page_range }}
+    <span class="help" data-page-range-info aria-live="polite">Page numbers and ranges, separated by commas. Pages are printed in document order.</span>
+    {{ form.page_range.errors }}
+  </div>
+</fieldset>
+
+<div data-print-options>
+  <div class="field{% if form.copies.errors %} has-error{% endif %}">
+    <label for="{{ form.copies.id_for_label }}">Copies</label>
+    {{ form.copies }}
+    {{ form.copies.errors }}
+  </div>
+
+  <fieldset class="choices field">
+    <legend>Color</legend>
+    {% for radio in form.color_mode %}<label class="choice">{{ radio.tag }}<span>{{ radio.choice_label }}</span></label>{% endfor %}
+  </fieldset>
+
+  <fieldset class="choices field">
+    <legend>Paper size</legend>
+    {% for radio in form.paper_format %}<label class="choice">{{ radio.tag }}<span>{{ radio.choice_label }}</span></label>{% endfor %}
+  </fieldset>
+
+  <fieldset class="choices field">
+    <legend>Sides</legend>
+    {% for radio in form.duplex_mode %}<label class="choice">{{ radio.tag }}<span>{{ radio.choice_label }}</span></label>{% endfor %}
+  </fieldset>
 </div>
-
-<fieldset class="choices field">
-  <legend>Color</legend>
-  {% for radio in form.color_mode %}<label class="choice">{{ radio.tag }}<span>{{ radio.choice_label }}</span></label>{% endfor %}
-</fieldset>
-
-<fieldset class="choices field">
-  <legend>Paper size</legend>
-  {% for radio in form.paper_format %}<label class="choice">{{ radio.tag }}<span>{{ radio.choice_label }}</span></label>{% endfor %}
-</fieldset>
-
-<fieldset class="choices field">
-  <legend>Sides</legend>
-  {% for radio in form.duplex_mode %}<label class="choice">{{ radio.tag }}<span>{{ radio.choice_label }}</span></label>{% endfor %}
-</fieldset>
 
 <div class="estimate" aria-live="polite">
-  <span class="muted">Estimated price for {{ pages }} page{{ pages|pluralize }}</span>
+  <span class="muted" data-estimate-label>Estimated price</span>
   <span class="slip-price"><span data-price-estimate>{{ estimate|default:"-" }}</span><small>EUR</small></span>
 </div>
+{% if document.is_scan %}<p class="small subtle" data-scan-fee>Includes scanning: {{ document.page_count }} page{{ document.page_count|pluralize }} × {{ pricing_data.scan_price|floatformat:2 }} EUR.</p>{% endif %}
 {{ pricing_data|json_script:"pricing-data" }}

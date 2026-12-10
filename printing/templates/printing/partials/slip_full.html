@@ -10,11 +10,16 @@
     </div>
   </div>
   <dl class="spec">
-    <div><dt>Pages</dt><dd class="num">{{ print_request.document_pages }}</dd></div>
+    {% if print_request.document.is_scan %}<div><dt>Source</dt><dd>Scanned, {{ print_request.document.page_count }} page{{ print_request.document.page_count|pluralize }}</dd></div>
+    <div><dt>Output</dt><dd>{{ print_request.get_output_display }}</dd></div>{% endif %}
+    <div><dt>Pages</dt><dd class="num">{% if print_request.settings.page_range %}{{ print_request.settings.page_range|page_list }} <span class="subtle">({{ print_request.document_pages }})</span>{% else %}{{ print_request.document_pages }}{% if print_request.document.page_count %} <span class="subtle">(all)</span>{% endif %}{% endif %}</dd></div>
+    {% if print_request.prints_copies %}
     <div><dt>Copies</dt><dd class="num">{{ print_request.settings.copies }}</dd></div>
     <div><dt>Color</dt><dd>{{ print_request.settings.get_color_mode_display }}</dd></div>
     <div><dt>Paper</dt><dd>{{ print_request.settings.paper_format }}</dd></div>
     <div><dt>Sides</dt><dd>{{ print_request.settings.get_duplex_mode_display }}</dd></div>
+    {% endif %}
+    {% if print_request.scan_fee %}<div><dt>Price</dt><dd class="num">scan {{ print_request.scan_fee }}{% if print_request.prints_copies %} + print {{ print_request.print_fee }}{% endif %}</dd></div>{% endif %}
     <div><dt>Status</dt><dd><span class="status status-{{ print_request.status|status_tone }}">{{ print_request.get_status_display }}</span></dd></div>
   </dl>
 </div>

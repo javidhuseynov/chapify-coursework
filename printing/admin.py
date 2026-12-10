@@ -10,6 +10,7 @@ from .models import (
     PrintJob,
     AuditLog,
     ApiToken,
+    ScanRequest,
 )
 
 
@@ -22,21 +23,21 @@ class ProfileAdmin(admin.ModelAdmin):
 
 @admin.register(Document)
 class DocumentAdmin(admin.ModelAdmin):
-    list_display = ("file_name", "user", "file_type", "file_size", "validation_status", "upload_time")
-    list_filter = ("validation_status", "file_type", "upload_time")
+    list_display = ("file_name", "user", "source", "page_count", "file_size", "validation_status", "upload_time")
+    list_filter = ("source", "validation_status", "file_type", "upload_time")
     search_fields = ("file_name", "user__username")
 
 
 @admin.register(PrintSettings)
 class PrintSettingsAdmin(admin.ModelAdmin):
-    list_display = ("copies", "color_mode", "paper_format", "duplex_mode")
+    list_display = ("copies", "color_mode", "paper_format", "duplex_mode", "page_range")
     list_filter = ("color_mode", "paper_format", "duplex_mode")
 
 
 @admin.register(PrintRequest)
 class PrintRequestAdmin(admin.ModelAdmin):
-    list_display = ("id", "user", "status", "document_pages", "total_price", "created_at", "updated_at")
-    list_filter = ("status", "created_at", "updated_at")
+    list_display = ("id", "user", "status", "output", "document_pages", "scan_fee", "total_price", "created_at", "updated_at")
+    list_filter = ("status", "output", "created_at", "updated_at")
     search_fields = ("user__username", "document__file_name")
 
 
@@ -78,3 +79,10 @@ class ApiTokenAdmin(admin.ModelAdmin):
 
     def has_add_permission(self, request):
         return False
+
+
+@admin.register(ScanRequest)
+class ScanRequestAdmin(admin.ModelAdmin):
+    list_display = ("id", "user", "printer", "status", "document", "created_at", "scanned_at")
+    list_filter = ("status", "printer", "created_at")
+    search_fields = ("user__username",)

@@ -1,4 +1,5 @@
 import json
+from datetime import timedelta
 from decimal import Decimal
 
 from django.conf import settings
@@ -9,18 +10,19 @@ from django.contrib.auth.decorators import login_required
 from django.contrib.auth.views import LoginView, LogoutView
 from django.core.paginator import Paginator
 from django.db.models import Count, Q, Sum
-from django.http import JsonResponse
+from django.http import FileResponse, Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.clickjacking import xframe_options_sameorigin
 from django.views.decorators.http import require_GET, require_POST
 from rest_framework.decorators import api_view, parser_classes, permission_classes
 from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
-from . import api_tokens, payments, pricing, services, stations
-from .forms import DocumentUploadForm, PrintSettingsForm, RegisterForm
+from . import api_tokens, page_ranges, payments, pricing, services, stations
+from .forms import DocumentUploadForm, PrintSettingsForm, RegisterForm, ScanRequestForm
 from .models import (
     AuditLog,
     Document,
@@ -30,11 +32,13 @@ from .models import (
     PrintRequest,
     PrintSettings,
     Profile,
+    ScanRequest,
 )
 from . import rate_limits
 from .login_protection import ThrottledAuthenticationForm, client_ip
 from .permissions import IsChapifyAdmin, chapify_admin_required, is_chapify_admin
 from .validators import MAX_DOCUMENT_PAGES, MAX_DOCUMENT_SIZE
+from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
 
 from .serializers import (
@@ -43,12 +47,14 @@ from .serializers import (
     ConflictSerializer,
     CreatePrintRequestResponseSerializer,
     CreatePrintRequestSerializer,
+    CreateScanRequestSerializer,
     ErrorSerializer,
     PaymentStartSerializer,
     PaymentTransactionSerializer,
     PrintJobSerializer,
     PrintRequestSerializer,
     PrinterSerializer,
+    ScanRequestSerializer,
 )
 
 
@@ -139,8 +145,20 @@ def home(request):
                 status__in=[PrintRequest.STATUS_COMPLETED, PrintRequest.STATUS_CANCELLED]
             ).order_by("-updated_at")[:5],
             "pages_this_month": sum(
-                item.document_pages * item.settings.copies for item in completed_this_month
+                item.document_pages * item.settings.copies
+                for item in completed_this_month
+                if item.prints_copies
             ),
+            "open_scans": ScanRequest.objects.filter(
+                user=request.user,
+                status=ScanRequest.STATUS_WAITING,
+            ).select_related("printer"),
+            "scans_to_finish": ScanRequest.objects.filter(
+                user=request.user,
+                status=ScanRequest.STATUS_SCANNED,
+                document__printrequest__isnull=True,
+                scanned_at__gte=timezone.now() - timedelta(hours=settings.DOCUMENT_RETENTION_HOURS),
+            ).select_related("printer", "document"),
             "spent_this_month": money(PaymentTransaction.objects.filter(
                 print_request__user=request.user,
                 payment_status=PaymentTransaction.STATUS_CONFIRMED,
@@ -160,10 +178,17 @@ def paginate(request, queryset, per_page=20):
     return Paginator(queryset, per_page).get_page(request.GET.get("page"))
 
 
-def pricing_context(pages, form=None):
-    """Coefficients for the live price estimate on the settings pages."""
+def pricing_context(document, form=None):
+    """Coefficients for the live price estimate on the settings pages.
+
+    ``pages`` is the page count of the whole document; the script works out
+    how many of them are selected. ``scan_pages`` is 0 for uploaded documents.
+    """
+    scan_pages = document.page_count if document.is_scan else 0
     data = {
-        "pages": pages,
+        "pages": document.page_count,
+        "scan_pages": scan_pages,
+        "scan_price": float(pricing.SCAN_PAGE_PRICE),
         "base": float(pricing.BASE_PAGE_PRICE),
         "color": {key: float(value) for key, value in pricing.COLOR_COEFFICIENTS.items()},
         "paper": {key: float(value) for key, value in pricing.PAPER_COEFFICIENTS.items()},
@@ -172,16 +197,23 @@ def pricing_context(pages, form=None):
     estimate = None
     values = form.initial if form is not None and not form.is_bound else {}
     try:
-        estimate = pricing.calculate_total_price(
-            pages,
+        _, selected = page_ranges.normalise_page_range(values.get("page_range", ""), document.page_count)
+        _, _, estimate = pricing.calculate_request_price(
+            selected,
             int(values.get("copies", 1)),
             values.get("color_mode", "BW"),
             values.get("paper_format", "A4"),
             values.get("duplex_mode", "ONE_SIDED"),
+            scanned_pages=scan_pages,
+            print_copies=values.get("output", PrintRequest.OUTPUT_PRINT) != PrintRequest.OUTPUT_DIGITAL,
         )
     except (ValueError, TypeError):
         estimate = None
     return {"pricing_data": data, "estimate": estimate}
+
+
+def settings_form(document, data=None, initial=None):
+    return PrintSettingsForm(data, initial=initial, page_count=document.page_count, is_scan=document.is_scan)
 
 
 def format_page_price(value):
@@ -215,6 +247,9 @@ def help_page(request):
         {
             "price_rows": prices,
             "example_price": pricing.calculate_total_price(10, 2, "COLOR", "A4", "ONE_SIDED"),
+            "scan_price": pricing.SCAN_PAGE_PRICE,
+            "scan_example": pricing.calculate_request_price(4, 2, "BW", "A4", "ONE_SIDED", scanned_pages=4)[2],
+            "scan_wait_minutes": settings.SCAN_WAIT_MINUTES,
             "max_size_mb": MAX_DOCUMENT_SIZE // (1024 * 1024),
             "max_pages": MAX_DOCUMENT_PAGES,
             "retention_hours": settings.DOCUMENT_RETENTION_HOURS,
@@ -356,7 +391,7 @@ def print_settings(request, document_id):
         return redirect("upload_document")
 
     if request.method == "POST":
-        form = PrintSettingsForm(request.POST)
+        form = settings_form(document, request.POST)
 
         if form.is_valid():
             try:
@@ -371,13 +406,35 @@ def print_settings(request, document_id):
 
             return redirect("payment", request_id=print_request.id)
     else:
-        form = PrintSettingsForm()
+        form = settings_form(document)
 
     return render(
         request,
         "printing/print_settings.html",
-        {"form": form, "document": document, **pricing_context(document.page_count, form)},
+        {"form": form, "document": document, **pricing_context(document, form)},
     )
+
+
+@login_required
+@require_GET
+@xframe_options_sameorigin
+def document_preview(request, document_id):
+    """The owner's own PDF, shown inline next to the settings (page selection).
+
+    Only the owner can open it, and only while the file is kept. The PDF is
+    shown by the browser's built-in viewer, framed by Chapify's own pages.
+    """
+    document = get_user_document_or_404(request, document_id)
+
+    if not document.has_file():
+        raise Http404("The file is no longer available.")
+
+    response = FileResponse(document.file.open("rb"), content_type="application/pdf")
+    response["Content-Disposition"] = "inline"
+    response["Cache-Control"] = "private, no-store"
+    # Allow framing by Chapify's own pages only (the global policy forbids all framing).
+    response["Content-Security-Policy"] = "frame-ancestors 'self'"
+    return response
 
 
 @login_required
@@ -491,7 +548,11 @@ def request_status(request, request_id):
             "payment_attempts": payment_attempts,
             "print_job": print_job,
             "timeline": build_timeline(print_request, payment_attempts, print_job),
-            "status_explanation": STATUS_EXPLANATIONS.get(print_request.status, ""),
+            "status_explanation": status_explanation(print_request),
+            "page_selection": page_ranges.describe_page_range(
+                print_request.settings.page_range, print_request.document.page_count or print_request.document_pages
+            ),
+            "retention_hours": settings.DOCUMENT_RETENTION_HOURS,
         },
     )
 
@@ -506,9 +567,25 @@ STATUS_EXPLANATIONS = {
 }
 
 
+def status_explanation(print_request):
+    if print_request.output == PrintRequest.OUTPUT_DIGITAL:
+        if print_request.status == PrintRequest.STATUS_COMPLETED:
+            if print_request.document.has_file():
+                return "Paid. Your digital copy is ready to download."
+            return "Paid. The digital copy has been deleted after the retention period."
+        if print_request.status == PrintRequest.STATUS_AWAITING_PAYMENT:
+            return "Waiting for your payment. The digital copy can be downloaded as soon as it is confirmed."
+    return STATUS_EXPLANATIONS.get(print_request.status, "")
+
+
 def build_timeline(print_request, payment_attempts, print_job):
     """User-facing history of one request, built from its records (oldest first)."""
-    events = [{"what": "Request created", "when": print_request.created_at, "state": "done"}]
+    events = []
+    scan = getattr(print_request.document, "scan_request", None) if print_request.document.is_scan else None
+    if scan is not None and scan.scanned_at:
+        where = f" at {scan.printer.printer_name}" if scan.printer else ""
+        events.append({"what": f"Paper document scanned{where}", "when": scan.scanned_at, "state": "done"})
+    events.append({"what": "Request created", "when": print_request.created_at, "state": "done"})
 
     for attempt in payment_attempts:
         label = {
@@ -533,6 +610,9 @@ def build_timeline(print_request, payment_attempts, print_job):
                 "state": "failed",
                 "detail": print_job.failure_reason,
             })
+
+    if print_request.output == PrintRequest.OUTPUT_DIGITAL and print_request.status == PrintRequest.STATUS_COMPLETED:
+        events.append({"what": "Digital copy ready", "when": print_request.updated_at, "state": "done"})
 
     if print_request.status == PrintRequest.STATUS_CANCELLED:
         events.append({"what": "Request cancelled", "when": print_request.updated_at, "state": "done"})
@@ -577,8 +657,10 @@ def edit_print_request(request, request_id):
     if not print_request.is_open:
         return redirect("request_status", request_id=print_request.id)
 
+    document = print_request.document
+
     if request.method == "POST":
-        form = PrintSettingsForm(request.POST)
+        form = settings_form(document, request.POST)
 
         if form.is_valid():
             try:
@@ -593,14 +675,7 @@ def edit_print_request(request, request_id):
 
             return redirect("payment", request_id=print_request.id)
     else:
-        form = PrintSettingsForm(
-            initial={
-                "copies": print_request.settings.copies,
-                "color_mode": print_request.settings.color_mode,
-                "paper_format": print_request.settings.paper_format,
-                "duplex_mode": print_request.settings.duplex_mode,
-            }
-        )
+        form = settings_form(document, initial=PrintSettingsForm.initial_for(print_request))
 
     return render(
         request,
@@ -608,7 +683,8 @@ def edit_print_request(request, request_id):
         {
             "form": form,
             "print_request": print_request,
-            **pricing_context(print_request.document_pages, form),
+            "document": document,
+            **pricing_context(document, form),
         },
     )
 
@@ -631,6 +707,93 @@ def cancel_print_request(request, request_id):
         return redirect("request_history")
 
     return render(request, "printing/cancel_print_request.html", {"print_request": print_request})
+
+
+@login_required
+@require_GET
+def download_digital_copy(request, request_id):
+    print_request = get_user_print_request_or_404(request, request_id)
+
+    try:
+        file_name, content = services.digital_copy(print_request, request.user)
+    except services.WorkflowError as error:
+        messages.error(request, str(error))
+        return redirect("request_status", request_id=print_request.id)
+
+    return pdf_attachment(file_name, content)
+
+
+def pdf_attachment(file_name, content):
+    response = HttpResponse(content, content_type="application/pdf")
+    response["Content-Disposition"] = f'attachment; filename="{file_name}"'
+    response["Cache-Control"] = "private, no-store"
+    return response
+
+
+# ---------------------------------------------------------------------------
+# Scanning (web)
+# ---------------------------------------------------------------------------
+
+@login_required
+def scan_start(request):
+    """Choose the printer where the paper document will be scanned."""
+    scanners = services.scanners()
+
+    if request.method == "POST":
+        form = ScanRequestForm(request.POST, scanners=scanners)
+
+        if form.is_valid():
+            try:
+                scan = services.create_scan_request(request.user, form.cleaned_data["printer"])
+            except services.WorkflowError as error:
+                messages.error(request, str(error))
+            else:
+                return redirect("scan_status", scan_id=scan.id)
+    else:
+        form = ScanRequestForm(scanners=scanners)
+
+    return render(
+        request,
+        "printing/scan_start.html",
+        {
+            "form": form,
+            "has_scanners": scanners.exists(),
+            "scan_price": pricing.SCAN_PAGE_PRICE,
+            "wait_minutes": settings.SCAN_WAIT_MINUTES,
+            "waiting_scans": ScanRequest.objects.filter(
+                user=request.user, status=ScanRequest.STATUS_WAITING
+            ).select_related("printer"),
+        },
+    )
+
+
+@login_required
+def scan_status(request, scan_id):
+    scan = get_object_or_404(ScanRequest.objects.select_related("printer", "document"), pk=scan_id, user=request.user)
+
+    if request.method == "POST":
+        try:
+            services.cancel_scan_request(scan, request.user)
+        except services.WorkflowError as error:
+            messages.error(request, str(error))
+        else:
+            messages.success(request, f"Scan #{scan.id} was cancelled.")
+            return redirect("home")
+        return redirect("scan_status", scan_id=scan.id)
+
+    if scan.status == ScanRequest.STATUS_SCANNED and scan.document_id:
+        existing = PrintRequest.objects.filter(document_id=scan.document_id).first()
+        if existing:
+            return redirect("request_status", request_id=existing.id)
+        if scan.document.has_file():
+            messages.success(request, f"Your document was scanned: {scan.document.page_count} page(s).")
+            return redirect("print_settings", document_id=scan.document_id)
+
+    return render(
+        request,
+        "printing/scan_status.html",
+        {"scan": scan, "wait_minutes": settings.SCAN_WAIT_MINUTES},
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -689,6 +852,7 @@ def admin_dashboard(request):
                 payment_status=PaymentTransaction.STATUS_CONFIRMED, payment_date__gte=today_start
             ).aggregate(total=Sum("amount"))["total"]),
             "open_requests": PrintRequest.objects.filter(status__in=PrintRequest.OPEN_STATUSES).count(),
+            "waiting_scans": ScanRequest.objects.filter(status=ScanRequest.STATUS_WAITING).count(),
             "active_jobs": (
                 PrintJob.objects
                 .filter(job_status__in=[PrintJob.STATUS_QUEUED, PrintJob.STATUS_IN_PROGRESS])
@@ -892,7 +1056,16 @@ def admin_printers(request):
         return redirect("admin_printers")
 
     stations.expire_silent_stations()
-    printers = list(Printer.objects.annotate(job_count=Count("printjob")).order_by("printer_name"))
+    printers = list(
+        Printer.objects
+        .annotate(
+            job_count=Count("printjob", distinct=True),
+            waiting_scan_count=Count(
+                "scan_requests", filter=Q(scan_requests__status=ScanRequest.STATUS_WAITING), distinct=True
+            ),
+        )
+        .order_by("printer_name")
+    )
     now = timezone.now()
     for printer in printers:
         printer.station_connected = stations.is_connected(printer, now)
@@ -1038,10 +1211,13 @@ def api_my_print_jobs(request):
 
 @extend_schema(
     tags=["Print requests"],
-    summary="Upload a PDF and create a print request",
+    summary="Upload a PDF (or use a scan) and create a print request",
     description=(
         "Multipart upload. The page count is read from the PDF on the server and the "
-        "price is calculated by the server; a client cannot set either."
+        "price is calculated by the server; a client cannot set either. The client "
+        "chooses which pages to print (page_range). For a scanned document, send its id "
+        "as 'document' instead of a file, and choose the output: printed copies, a "
+        "digital copy, or both."
     ),
     request={"multipart/form-data": CreatePrintRequestSerializer},
     responses={201: CreatePrintRequestResponseSerializer, 400: OpenApiResponse(description="Invalid file or settings.")},
@@ -1056,12 +1232,18 @@ def api_create_print_request(request):
         return Response(serializer.errors, status=400)
 
     data = serializer.validated_data
-    document = services.store_uploaded_document(
-        request.user,
-        data["file"],
-        page_count=serializer.page_count,
-        channel="api",
-    )
+
+    if data.get("document"):
+        document = Document.objects.filter(pk=data["document"], user=request.user).first()
+        if document is None:
+            return Response({"document": ["No such document of yours."]}, status=400)
+    else:
+        document = services.store_uploaded_document(
+            request.user,
+            data["file"],
+            page_count=serializer.page_count,
+            channel="api",
+        )
 
     try:
         print_request = services.create_print_request(
@@ -1145,6 +1327,90 @@ def api_cancel_print_request(request, request_id):
 
     print_request.refresh_from_db()
     return Response(PrintRequestSerializer(print_request).data)
+
+
+@extend_schema(
+    tags=["Print requests"],
+    summary="Download the digital copy of a paid scan request",
+    description="The PDF contains the selected pages. Available after payment, while the file is kept.",
+    responses={(200, "application/pdf"): OpenApiTypes.BINARY, 404: ErrorSerializer, 409: ErrorSerializer},
+)
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def api_digital_copy(request, request_id):
+    print_request = get_user_print_request_or_404(request, request_id)
+
+    try:
+        file_name, content = services.digital_copy(print_request, request.user, channel="api")
+    except services.WorkflowError as error:
+        return Response({"detail": str(error)}, status=409)
+
+    return pdf_attachment(file_name, content)
+
+
+# ---------------------------------------------------------------------------
+# REST API - scanning
+# ---------------------------------------------------------------------------
+
+@extend_schema(
+    tags=["Scanning"], summary="List printers that can scan", responses=PrinterSerializer(many=True),
+)
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def api_scanners(request):
+    return Response(PrinterSerializer(services.scanners(), many=True).data)
+
+
+@extend_schema(
+    tags=["Scanning"], summary="List my scan requests", responses=ScanRequestSerializer(many=True),
+)
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def api_my_scans(request):
+    scans = ScanRequest.objects.filter(user=request.user).select_related("printer", "document")
+    return Response(ScanRequestSerializer(scans, many=True).data)
+
+
+@extend_schema(
+    tags=["Scanning"],
+    summary="Request a scan at a printer",
+    description=(
+        "The scan is performed at the printer's print station. When its status is SCANNED, "
+        "create a request with the scanned document's id (POST /api/requests/create/)."
+    ),
+    request=CreateScanRequestSerializer,
+    responses={201: ScanRequestSerializer, 400: OpenApiResponse(ErrorSerializer), 404: OpenApiResponse(ErrorSerializer)},
+)
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def api_create_scan(request):
+    serializer = CreateScanRequestSerializer(data=request.data)
+    serializer.is_valid(raise_exception=True)
+    printer = get_object_or_404(Printer, pk=serializer.validated_data["printer"])
+
+    try:
+        scan = services.create_scan_request(request.user, printer, channel="api")
+    except services.WorkflowError as error:
+        return Response({"detail": str(error)}, status=400)
+
+    return Response(ScanRequestSerializer(scan).data, status=201)
+
+
+@extend_schema(
+    tags=["Scanning"], summary="Cancel a waiting scan", request=None,
+    responses={200: ScanRequestSerializer, 404: OpenApiResponse(ErrorSerializer), 409: OpenApiResponse(ErrorSerializer)},
+)
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def api_cancel_scan(request, scan_id):
+    scan = get_object_or_404(ScanRequest, pk=scan_id, user=request.user)
+
+    try:
+        scan = services.cancel_scan_request(scan, request.user)
+    except services.WorkflowError as error:
+        return Response({"detail": str(error)}, status=409)
+
+    return Response(ScanRequestSerializer(scan).data)
 
 
 # ---------------------------------------------------------------------------

@@ -5,9 +5,10 @@
 Self-service printing information system with integrated micro-payment functionality
 (bachelor's thesis project, Vilnius University Kaunas Faculty).
 
-A user uploads a document, chooses print settings, sees the calculated price, pays through a
-payment gateway and follows the print job until it is printed. Administrators monitor the
-print queue, payments, printers and the audit log.
+A user uploads a PDF (and can look through it before uploading) or scans a paper document at a
+printer, chooses which pages to print and the print settings, or a digital copy of the scan, sees
+the calculated price, pays through a payment gateway and follows the print job until it is
+printed. Administrators monitor the print queue, scans, payments, printers and the audit log.
 
 The system consists of **three separate applications** that talk to each other only over HTTP:
 
@@ -25,6 +26,7 @@ The system consists of **three separate applications** that talk to each other o
    ┌─────────────────────────────────┴──────────┐
    │ Print station  (print_station/)            │   one per printer; window or headless
    │ takes jobs, downloads PDF, "prints", reports│
+   │ scans paper for waiting students, uploads it│
    └────────────────────────────────────────────┘
 ```
 
@@ -35,8 +37,9 @@ The system consists of **three separate applications** that talk to each other o
   webhooks with retries, merchant dashboard. A **Stripe test-mode** adapter can be used instead.
   See [gateway_service/README.md](gateway_service/README.md).
 - **Print station** (`print_station/`): standard-library program with a window, one per printer,
-  authenticated with a printer key. See [print_station/README.md](print_station/README.md).
-  Printers without a station are driven by Chapify's built-in simulator.
+  authenticated with a printer key. It prints and runs the printer's (simulated) scanner. See
+  [print_station/README.md](print_station/README.md). Printers without a station are driven by
+  Chapify's built-in simulator and cannot scan.
 
 **Documentation:** [User guide](docs/USER_GUIDE.md) · [Administrator guide](docs/ADMIN_GUIDE.md) ·
 [Requirement-to-test traceability](docs/TRACEABILITY.md) · [Security checklist](docs/SECURITY_CHECKLIST.md). This README is the developer guide.
@@ -125,8 +128,10 @@ Optional: fill the database first with `python manage.py seed_demo --password <c
 1. As the administrator, open **Printers**, press **Connect a print station** next to *Library
    Printer 1* and start the print station with the key (see above). Its window shows *Ready*.
 2. Register a user (or log in) and choose **Print a document**.
-3. Upload a PDF (max 5 MB, not password-protected). The page count is read from the file; choose
-   copies, color, paper size and sides; the price estimate updates as you choose.
+3. Choose a PDF (max 5 MB, not password-protected). The browser shows it before anything is
+   uploaded. After uploading, the page count is read from the file; choose all pages or a selection
+   such as `1-3, 5` (the document is shown next to the settings), copies, color, paper size and
+   sides; the price estimate updates as you choose.
 4. On the payment page press **Pay**. The browser goes to the Chapify Pay checkout (port 8001).
 5. Pay with test card `4242 4242 4242 4242` (any name, future date, 3 digits), or with
    `4000 0000 0000 9995` to see a declined payment and the retry path.
@@ -136,6 +141,18 @@ Optional: fill the database first with `python manage.py seed_demo --password <c
 8. The user's request becomes *Completed* (or *Failed*); the uploaded file has been deleted.
 9. **Audit log** in Chapify shows every step; the gateway's dashboard
    (http://127.0.0.1:8001/dashboard/) shows the payment and the webhook delivery.
+
+Scanning a paper document (the printer needs a connected print station):
+
+1. As the user, choose **Scan a paper document** and the printer, then **Start scanning**. The page
+   waits for the scan.
+2. In the print station window, the scan appears under **Scanner**. Select it, press **Scan
+   document…** and choose any PDF: it stands for the paper on the scanner glass.
+3. The user's page moves on to the scan settings: **Digital copy (PDF)**, **Printed copies**, or
+   both, and which pages. The price is 0.05 EUR per scanned page plus normal printing.
+4. Pay as above. The Chapify Pay page lists the scan fee and the print fee separately.
+5. A digital copy can be downloaded at once (only the selected pages) for 24 hours; printed copies
+   come out of the printer that scanned the document.
 
 ## 3. Request lifecycle
 
@@ -151,12 +168,21 @@ Optional: fill the database first with `python manage.py seed_demo --password <c
 
 Any other change is refused (`printing/services.py`, `ALLOWED_TRANSITIONS`).
 
-Print jobs: `QUEUED -> IN_PROGRESS -> COMPLETED | FAILED` (an administrator can re-queue a failed job).
-The uploaded file is deleted when the request is `COMPLETED` or `CANCELLED`; a `FAILED` request keeps
-it for the retention period so the job can be retried.
+A request for a **digital copy only** (scans) has no print job: `PAYMENT_CONFIRMED -> COMPLETED` happens
+as soon as the payment is confirmed.
 
-Price (thesis §4.5): `pages (counted from the PDF) x copies x 0.10 EUR x color (1.0/2.0) x paper (A4 1.0 / A3 1.8) x duplex (1.0/0.9)`,
-calculated with exact decimals and rounded half-up to cents (`printing/pricing.py`).
+Print jobs: `QUEUED -> IN_PROGRESS -> COMPLETED | FAILED` (an administrator can re-queue a failed job).
+The uploaded file is deleted when the request is `COMPLETED` or `CANCELLED`; a `FAILED` request, and a
+request with a digital copy, keep it for the retention period (retry, download).
+
+Scan requests: `WAITING -> SCANNED` (the print station uploaded the pages), or `CANCELLED` by the user, or
+`EXPIRED` after `CHAPIFY_SCAN_WAIT_MINUTES` (default 30). A scanned document then follows the normal
+request lifecycle above.
+
+Price (thesis §4.5): `selected pages x copies x 0.10 EUR x color (1.0/2.0) x paper (A4 1.0 / A3 1.8) x duplex (1.0/0.9)`,
+plus, for scans, `scanned pages x 0.05 EUR`; calculated with exact decimals and rounded half-up to
+cents (`printing/pricing.py`). The page count always comes from the PDF; the user only chooses which
+of its pages to print (`printing/page_ranges.py`).
 
 ## 4. Payment security design
 
@@ -244,12 +270,17 @@ Users see and revoke their signed-in apps on the **Account** page.
 | GET | `/api/my/requests/<id>/` | One own request |
 | GET | `/api/my/payments/` | Own payment attempts |
 | GET | `/api/my/print-jobs/` | Own print jobs |
-| POST | `/api/requests/create/` | Create a request (multipart: `file` (PDF), `copies`, `color_mode` BW/COLOR, `paper_format` A4/A3, `duplex_mode` ONE_SIDED/DOUBLE_SIDED). Pages are counted from the PDF. |
+| POST | `/api/requests/create/` | Create a request (multipart: `file` (PDF) or `document` (id of an own scanned document), `copies`, `color_mode` BW/COLOR, `paper_format` A4/A3, `duplex_mode` ONE_SIDED/DOUBLE_SIDED, optional `page_range` such as `1-3,5`, optional `output` PRINT/DIGITAL/PRINT_AND_DIGITAL (the last two for scans only)). Pages are counted from the PDF. |
 | POST | `/api/requests/<id>/payment/` | Start a payment; returns `checkout_url` for the payer |
 | POST | `/api/requests/<id>/cancel/` | Cancel an unpaid request |
+| GET | `/api/requests/<id>/digital-copy/` | Download the paid digital copy (PDF of the selected pages) |
+| GET | `/api/scanners/` | Printers that can scan |
+| POST | `/api/scans/create/` | Ask to scan at a printer: `printer` (id) |
+| GET | `/api/my/scans/` | Own scan requests; a `SCANNED` one carries its `document` |
+| POST | `/api/scans/<id>/cancel/` | Cancel a waiting scan |
 | POST | `/payments/webhook/` | Gateway webhook (no login; verified by the `Chapify-Pay-Signature` or `Stripe-Signature` header) |
 | GET | `/api/admin/summary/`, `requests/`, `transactions/`, `print-jobs/`, `printers/`, `audit-logs/` | Administrator only |
-| POST/GET | `/api/printer/heartbeat/`, `jobs/next/`, `jobs/<id>/document/`, `jobs/<id>/complete/`, `jobs/<id>/fail/` | Print stations only (`Authorization: Printer <key>`), see [print_station/README.md](print_station/README.md) |
+| POST/GET | `/api/printer/heartbeat/`, `jobs/next/`, `jobs/<id>/document/`, `jobs/<id>/complete/`, `jobs/<id>/fail/`, `scans/`, `scans/<id>/upload/` | Print stations only (`Authorization: Printer <key>`), see [print_station/README.md](print_station/README.md) |
 
 Command Prompt examples (`curl` is built into Windows; placeholders in `<...>`):
 
@@ -267,7 +298,7 @@ Open the returned `checkout_url` in a browser and pay with a test card (for exam
 |---|---|
 | `python manage.py run_print_simulator [--once] [--fail-rate 0.2] [--seconds-per-page 0.5]` | Built-in simulated print server (printers without a print station) |
 | `python manage.py printer_station_key "<printer name>"` | Generate a print station key (same as *Connect a print station* on the Printers page) |
-| `python manage.py cleanup_documents [--hours 24] [--dry-run]` | Retention policy: expire unpaid requests, delete abandoned uploads and old files of failed jobs |
+| `python manage.py cleanup_documents [--hours 24] [--dry-run]` | Retention policy: expire unpaid requests and scans nobody did, delete abandoned uploads, old files of failed jobs and old digital copies |
 | `python manage.py seed_demo [--password <pw>]` | Demonstration data: demo accounts, printers, requests in every state |
 
 ## 8. Tests
@@ -291,9 +322,10 @@ the `ci-screenshots` branch.
 
 Test modules: `printing/tests/` (pricing and webhook signatures, workflow rules, payments through
 a fake gateway, Stripe adapter, API tokens and OpenAPI, print queue and retention, print stations
-including the real station program against a live test server, access control, security headers),
-`print_station/tests/` (simulated printer), `gateway_service/checkout/tests/` (gateway API,
-card page, webhook signing and retries).
+including the real station program against a live test server, page selection, document preview,
+scanning and digital copies, access control, security headers), `print_station/tests/` (simulated
+printer and scanner), `gateway_service/checkout/tests/` (gateway API, line items, card page,
+webhook signing and retries).
 
 ## 9. Project structure
 
@@ -301,8 +333,10 @@ card page, webhook signing and retries).
 chapify/              settings (env-driven), root URLs, .env loader
 printing/             Chapify application
   models.py           data model
-  pricing.py          price formula (Decimal)
-  services.py         workflow rules: status transitions, payments, print jobs, retention
+  pricing.py          price formula (Decimal), scan fee
+  page_ranges.py      page selection ("1-3,5"): parse, check, normalise
+  sample_pdf.py       PDFs with visible page numbers (demo data, tests)
+  services.py         workflow rules: status transitions, payments, print jobs, scans, digital copies, retention
   payment_gateways.py gateway clients (Chapify Pay, Stripe test mode), webhook signature check
   payments.py         payment flow: checkout, return, webhook
   stations.py         print stations: keys, heartbeats, job hand-out, watchdog
