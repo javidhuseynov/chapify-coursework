@@ -21,9 +21,11 @@ from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
+from urllib.parse import urlencode
+
 from django.urls import reverse
 
-from . import api_tokens, organizations, page_ranges, payments, pricing, services, stations
+from . import api_tokens, organizations, page_ranges, payments, pricing, request_details, services, stations
 from .forms import (
     AddPrinterForm,
     DocumentUploadForm,
@@ -1005,6 +1007,36 @@ def admin_requests(request):
 
 
 @chapify_admin_required
+def admin_request_detail(request, request_id):
+    """Everything about one request: where it stands and why, payments, print job, timeline."""
+    print_request = get_object_or_404(
+        PrintRequest.objects.select_related(
+            "user__profile__organization", "document", "settings", "printer__organization"
+        ),
+        pk=request_id,
+    )
+    job = PrintJob.objects.filter(print_request=print_request).select_related("printer").order_by("-id").first()
+    document = print_request.document
+    scan = getattr(document, "scan_request", None) if document.is_scan else None
+
+    return render(
+        request,
+        "printing/admin_request_detail.html",
+        {
+            "item": print_request,
+            "job": job,
+            "scan": scan,
+            "explanation": request_details.explain(print_request, job),
+            "payments": print_request.payments.order_by("payment_date", "id"),
+            "events": AuditLog.objects.filter(print_request=print_request)
+            .select_related("user")
+            .order_by("event_timestamp", "id"),
+            "customer_organization": organizations.user_organization(print_request.user),
+        },
+    )
+
+
+@chapify_admin_required
 def admin_audit(request):
     logs = AuditLog.objects.select_related("user").order_by("-event_timestamp", "-id")
     search_query = request.GET.get("q", "").strip()
@@ -1184,21 +1216,14 @@ def admin_printers(request):
         )
         .order_by("country", "city", "printer_name")
     )
-    country_filter = request.GET.get("country", "").strip()
-    owner_filter = request.GET.get("owner", "").strip()
-
-    if country_filter in dict(COUNTRY_CHOICES):
-        printers = printers.filter(country=country_filter)
-
-    if owner_filter == "public":
-        printers = printers.filter(organization__isnull=True)
-    elif owner_filter.isdigit():
-        printers = printers.filter(organization_id=int(owner_filter))
+    filtered, country_filter, owner_filter = _printer_filters(request.GET)
+    printers = printers.filter(pk__in=filtered.values("pk"))
 
     printers = list(printers)
     now = timezone.now()
     for printer in printers:
         printer.station_connected = stations.is_connected(printer, now)
+        printer.run_by_hub = printer.station_connected and printer.station_info.startswith("Chapify Printer Hub")
         printer.seen_recently = (
             printer.station_last_seen_at is not None
             and (now - printer.station_last_seen_at).total_seconds() < 60
@@ -1214,8 +1239,63 @@ def admin_printers(request):
             "organizations": Organization.objects.all(),
             "selected_country": country_filter,
             "selected_owner": owner_filter,
+            "on_count": sum(1 for printer in printers if printer.is_on),
         },
     )
+
+
+def _printer_filters(params):
+    """The country / owner filter of the Printers page, applied to a queryset."""
+    country = (params.get("country") or "").strip()
+    owner = (params.get("owner") or "").strip()
+    printers = Printer.objects.all()
+
+    if country in dict(COUNTRY_CHOICES):
+        printers = printers.filter(country=country)
+
+    if owner == "public":
+        printers = printers.filter(organization__isnull=True)
+    elif owner.isdigit():
+        printers = printers.filter(organization_id=int(owner))
+
+    return printers, country, owner
+
+
+def _back_to_printers(country, owner):
+    query = urlencode({key: value for key, value in (("country", country), ("owner", owner)) if value})
+    return redirect(reverse("admin_printers") + (f"?{query}" if query else ""))
+
+
+@chapify_admin_required
+@require_POST
+def admin_printer_power(request, printer_id):
+    """Switch one printer on or off."""
+    printer = get_object_or_404(Printer, pk=printer_id)
+    on = request.POST.get("power") == "on"
+    services.set_printer_power([printer], on, request.user)
+    printer.refresh_from_db()
+
+    if on and printer.printer_status == Printer.STATUS_OFFLINE:
+        messages.warning(
+            request,
+            f"{printer.printer_name} is on, but its print station is not connected, so it stays offline. "
+            "Start the printer hub (start_demo.bat) or a print station for it.",
+        )
+    else:
+        messages.success(request, f"{printer.printer_name} is now {'on' if on else 'off'}.")
+
+    return _back_to_printers(request.POST.get("country", ""), request.POST.get("owner", ""))
+
+
+@chapify_admin_required
+@require_POST
+def admin_printers_power(request):
+    """Switch every printer in the current filter on or off."""
+    printers, country, owner = _printer_filters(request.POST)
+    on = request.POST.get("power") == "on"
+    changed = services.set_printer_power(list(printers), on, request.user)
+    messages.success(request, f"{changed} printer{'s' if changed != 1 else ''} switched {'on' if on else 'off'}.")
+    return _back_to_printers(country, owner)
 
 
 @chapify_admin_required
@@ -1230,7 +1310,7 @@ def admin_printer_owner(request, printer_id):
         f"{printer.printer_name} is now "
         + (f"reserved for members of {organization.name}." if organization else "a public printer."),
     )
-    return redirect("admin_printers")
+    return _back_to_printers(request.POST.get("country", ""), request.POST.get("owner", ""))
 
 
 @chapify_admin_required
@@ -1342,6 +1422,8 @@ def admin_retry_print_job(request, job_id):
     else:
         messages.success(request, f"Print job #{job.id} is back in the queue.")
 
+    if request.POST.get("back") == "request":
+        return redirect("admin_request_detail", request_id=job.print_request_id)
     return redirect("admin_dashboard")
 
 

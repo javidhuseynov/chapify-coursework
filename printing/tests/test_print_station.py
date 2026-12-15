@@ -48,7 +48,7 @@ class PrinterApiTests(StationTestMixin, ChapifyTestCase):
         self.admin = self.make_admin()
         self.user = self.make_user()
         Printer.objects.all().delete()  # remove the default printer from migration 0003
-        self.printer = Printer.objects.create(printer_name="Library Printer", location="Library")
+        self.printer = Printer.objects.create(is_on=True, printer_name="Library Printer", location="Library")
         self.key = self.connect_station()
         self.printer.refresh_from_db()
         self.print_request = self.make_paid_request(self.user)
@@ -123,7 +123,7 @@ class PrinterApiTests(StationTestMixin, ChapifyTestCase):
         self.assertEqual(self.next_job(self.key).status_code, 204)
 
     def test_station_cannot_touch_another_printers_job(self):
-        other = Printer.objects.create(printer_name="Other", location="Lab")
+        other = Printer.objects.create(is_on=True, printer_name="Other", location="Lab")
         other_key = self.connect_station(other)
         self.heartbeat(self.key)
         job = self.next_job(self.key).json()
@@ -172,7 +172,7 @@ class PrinterApiTests(StationTestMixin, ChapifyTestCase):
 
     def test_station_takes_jobs_waiting_for_an_unavailable_printer(self):
         Printer.objects.filter(pk=self.printer.pk).update(station_key_hash="", printer_status=Printer.STATUS_OFFLINE)
-        second = Printer.objects.create(printer_name="Second", location="Lab")
+        second = Printer.objects.create(is_on=True, printer_name="Second", location="Lab")
         key = self.connect_station(second)
         self.heartbeat(key)
         self.assertEqual(self.next_job(key).json()["id"], self.job.id)
@@ -212,7 +212,7 @@ class PrinterApiTests(StationTestMixin, ChapifyTestCase):
 class StationAdminTests(StationTestMixin, ChapifyTestCase):
     def setUp(self):
         self.admin = self.make_admin()
-        self.printer = Printer.objects.create(printer_name="Library Printer", location="Library")
+        self.printer = Printer.objects.create(is_on=True, printer_name="Library Printer", location="Library")
         self.client.login(username="admin", password=PASSWORD)
 
     def test_connect_shows_the_key_once_and_it_works(self):
@@ -276,7 +276,7 @@ class PrintStationProgramTests(LiveServerTestCase):
         self.user = helper.make_user()
         self.admin = helper.make_admin()
         Printer.objects.all().delete()
-        self.printer = Printer.objects.create(printer_name="Library Printer", location="Library")
+        self.printer = Printer.objects.create(is_on=True, printer_name="Library Printer", location="Library")
         self.key = stations.issue_station_key(self.printer, self.admin)
         self.requests = [helper.make_paid_request(self.user), helper.make_paid_request(self.user, duplex_mode="DOUBLE_SIDED")]
 

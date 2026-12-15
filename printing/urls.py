@@ -30,6 +30,7 @@ urlpatterns = [
 
     path("admin-dashboard/", views.admin_dashboard, name="admin_dashboard"),
     path("admin-requests/", views.admin_requests, name="admin_requests"),
+    path("admin-requests/<int:request_id>/", views.admin_request_detail, name="admin_request_detail"),
     path("admin-audit/", views.admin_audit, name="admin_audit"),
     path("admin-report/", views.admin_report, name="admin_report"),
     path("admin-dashboard/jobs/<int:job_id>/retry/", views.admin_retry_print_job, name="admin_retry_print_job"),
@@ -39,6 +40,8 @@ urlpatterns = [
     path("admin-printers/", views.admin_printers, name="admin_printers"),
     path("admin-printers/<int:printer_id>/station/", views.admin_printer_station, name="admin_printer_station"),
     path("admin-printers/<int:printer_id>/owner/", views.admin_printer_owner, name="admin_printer_owner"),
+    path("admin-printers/<int:printer_id>/power/", views.admin_printer_power, name="admin_printer_power"),
+    path("admin-printers/power/", views.admin_printers_power, name="admin_printers_power"),
     path("admin-organisations/", views.admin_organizations, name="admin_organizations"),
     path(
         "admin-organisations/<int:organization_id>/action/",

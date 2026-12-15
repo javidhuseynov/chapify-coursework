@@ -16,7 +16,7 @@ from .base import ChapifyTestCase
 class PrintJobLifecycleTests(ChapifyTestCase):
     def setUp(self):
         self.user = self.make_user()
-        self.printer = Printer.objects.create(printer_name="Test Printer", location="Lab")
+        self.printer = Printer.objects.create(is_on=True, printer_name="Test Printer", location="Lab")
         self.print_request = self.make_paid_request(self.user)
         self.job = PrintJob.objects.get(print_request=self.print_request)
 
@@ -102,7 +102,7 @@ class RetentionTests(ChapifyTestCase):
         self.assertIn("Expired unpaid requests: 1", out.getvalue())
 
     def test_recent_and_paid_requests_are_untouched(self):
-        Printer.objects.create(printer_name="P", location="L")
+        Printer.objects.create(is_on=True, printer_name="P", location="L")
         recent = self.make_request(self.user)
         paid = self.make_paid_request(self.user)
         PrintRequest.objects.filter(pk=paid.pk).update(updated_at=self.old)
@@ -116,7 +116,7 @@ class RetentionTests(ChapifyTestCase):
         self.assertTrue(paid.document.has_file())  # still needed for printing
 
     def test_failed_job_file_is_removed_after_retention_period(self):
-        Printer.objects.create(printer_name="P", location="L")
+        Printer.objects.create(is_on=True, printer_name="P", location="L")
         failed = self.make_paid_request(self.user)
         self.station_print(success=False)
 

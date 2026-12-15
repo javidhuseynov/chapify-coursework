@@ -139,7 +139,7 @@ class PrinterManagementTests(ChapifyTestCase):
     def test_offline_printers_receive_no_jobs(self):
         user = self.make_user()
         Printer.objects.all().delete()
-        printer = Printer.objects.create(printer_name="Only", location="L")
+        printer = Printer.objects.create(is_on=True, printer_name="Only", location="L")
         self.assertEqual(printer.printer_status, Printer.STATUS_OFFLINE)  # no station yet
 
         self.make_paid_request(user)

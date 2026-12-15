@@ -33,9 +33,25 @@ pages and the total confirmed amount.
 ### Processing the queue
 
 Every printer prints through its **print station** (section 5): the station takes the jobs by
-itself, prints them and reports the result. There is nothing to press in Chapify. A printer whose
-station is not running is *Offline*, and jobs for it wait in the queue. To demonstrate a failure,
-tick *Jam the next job* in the station window, then *Clear jam* and **Print again** here.
+itself, prints them and reports the result. There is nothing to press in Chapify except switching
+printers on. A printer that is off, or whose station is not running, is *Offline*, and jobs for it
+wait in the queue.
+
+### Details of one request
+
+Click a request number (on **Requests**, or in the queue and failed jobs on **Overview**). The page
+starts with **what is happening and why**, for example:
+
+- *Waiting for the customer to pay*: whether a payment was started, declined or abandoned, and when
+  the unpaid request will be cancelled by the clean-up;
+- *Paid, waiting in the queue for …*: the chosen printer is switched off, its station is not
+  connected, it reports a problem, or other jobs are ahead;
+- *Printing failed*: the reason reported by the print station, and whether **Print again** is still
+  possible (the file may already be deleted);
+- *Cancelled*: by the customer or expired.
+
+Below are the customer (and customer type), document and settings, price, the print job with its
+times, the scan, every payment attempt and the full list of recorded events for the request.
 
 ### Printing a failed job again
 
@@ -87,8 +103,18 @@ domains, number of members and printers.
 
 ## 5. Printers and print stations
 
+- **Turn on / Turn off**: only printers that are on are offered to customers and receive jobs and
+  scans. Every printer is off at first. **Switch all on / off** applies to the printers in the
+  current filter (country, owner). Switching off lets a job that is printing finish; scans waiting
+  at the printer are cancelled. A printer that is on but whose station is not connected stays
+  *Offline* (start the printer hub).
+- **Printer hub**: `start_demo.bat` starts it. It simulates the devices next to all printers,
+  pairs them automatically (the *Print station* column shows *Chapify Printer Hub*) and scans
+  waiting documents after a few seconds. *Use a separate print station* gives a printer a key for a
+  station on another computer; the hub then leaves it alone.
 - **Add printer**: name, venue and address, country, city, and **Who can use it**: everyone
-  (a public printer, e.g. in a shopping centre or shop) or one organisation's members.
+  (a public printer, e.g. in a shopping centre or shop) or one organisation's members. A new printer
+  is off; the hub pairs it within a few seconds.
 - **Used by** column: change whether a printer is public or reserved for an organisation.
 - Filter the list by country and by owner.
 - Each request goes to the printer the customer chose, and waits there if that printer is busy or

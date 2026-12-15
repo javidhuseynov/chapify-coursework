@@ -381,8 +381,14 @@ class Printer(models.Model):
     organization = models.ForeignKey(
         Organization, on_delete=models.PROTECT, null=True, blank=True, related_name="printers"
     )
-    # Reported by the printer's print station; OFFLINE while no station is connected.
+    # Switched on and off by an administrator in Chapify. A printer that is off
+    # receives no jobs and no scans, whatever its print station reports.
+    is_on = models.BooleanField(default=False)
+    # The status Chapify uses: what the station reports while the printer is on,
+    # OFFLINE while it is off or no station is connected, BUSY while printing.
     printer_status = models.CharField(max_length=20, choices=STATUS_CHOICES, default=STATUS_OFFLINE)
+    # The last status the station itself reported (used when the printer is switched on).
+    reported_status = models.CharField(max_length=20, choices=STATUS_CHOICES, blank=True, default="")
 
     # Print station (separate application, see print_station/). Every printer
     # prints through its station, which receives jobs through the printer API.

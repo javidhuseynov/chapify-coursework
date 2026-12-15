@@ -89,11 +89,16 @@ start_demo.bat
 ```
 
 `start_demo.bat` applies migrations for both applications and opens a window for each server:
-Chapify on http://127.0.0.1:8000/ and Chapify Pay on http://127.0.0.1:8001/. It also starts the
-**print station of Library Printer 1** in a third window (with a new station key each time), so
-that printer is available. The other printers stay offline until a station runs for them. To start
-a station for another printer, use **Printers → Connect a print station**, then in a new Command
-Prompt window:
+Chapify on http://127.0.0.1:8000/ and Chapify Pay on http://127.0.0.1:8001/, and a third window
+for the **printer hub** (`python manage.py run_printer_hub`). The hub simulates the devices next to
+all printers: it pairs every printer automatically (no keys to copy) and runs a print station for
+each. **Every printer is off until an administrator switches it on** on the Printers page (*Turn
+on*, or *Switch all on*). A waiting scan is scanned by the hub after a few seconds, as if the
+customer had put the paper on the glass.
+
+A separate print station (for example a printer on another computer) is still possible: on
+**Printers** press *Use a separate print station* (or *Connect a print station*) to get a key, then
+in a new Command Prompt window:
 
 ```bat
 cd chapify-coursework
@@ -101,8 +106,7 @@ venv\Scripts\activate.bat
 python -m print_station --key <the key shown in Chapify>
 ```
 
-(Starting a second station for the same printer with an older key does not work: each new key
-replaces the previous one.)
+The hub leaves that printer to its station; *Disconnect (back to the hub)* returns it.
 
 The same by hand, one window each (activate the venv in every window):
 
@@ -157,8 +161,8 @@ Optional: fill the database first with `python manage.py seed_demo --password <c
 `demo_student` (Vilnius University member), `demo_student2` (regular customer), `demo_worker`
 (company employee) and requests in every state).
 
-1. Start everything with `start_demo.bat`. The print station window of *Library Printer 1* shows
-   *Ready*, and on **Printers** that printer is *Available*; all others are *Offline*.
+1. Start everything with `start_demo.bat`. Log in as `demo_admin`, open **Printers** and press
+   *Turn on* next to *Library Printer 1* (or *Switch all on*). It becomes *Available*.
 2. Log in as `demo_student` (a Vilnius University member, so Library Printer 1 is in the list) and
    choose **Print a document**. Choose *Library Printer 1* in the settings.
 3. Choose a PDF (max 5 MB, not password-protected). The browser shows it before anything is
@@ -272,6 +276,7 @@ Administrator pages (side menu):
 | Page | Purpose |
 |---|---|
 | Overview | Counters, print queue, *Print again* for failed jobs, printers, recent activity |
+| Request details | Click a request number: where the request stands and why (e.g. waiting for a printer that is off, failure reason, declined payment), payments, print job, scan and every recorded event; *Print again* |
 | Requests | All requests from all users, searchable and filterable |
 | Printers | Add printers with country, city and owner (public or an organisation), filter by country and owner; connect a print station (key shown once), see its connection, paper and toner; set Available / Offline / Error for printers without a station |
 | Users | Search accounts, filter by organisation, block/unblock, make administrator/customer, remove from organisation (not your own account) |
@@ -335,6 +340,7 @@ Open the returned `checkout_url` in a browser and pay with a test card (for exam
 
 | Command | Purpose |
 |---|---|
+| `python manage.py run_printer_hub [--seconds-per-page 0.5] [--scan-after 5]` | Printer hub: simulates the devices of all printers that have no separate print station (started by `start_demo.bat`) |
 | `python manage.py printer_station_key "<printer name>" [--key-only]` | Generate a print station key (same as *Connect a print station* on the Printers page); `--key-only` prints just the key |
 | `python manage.py cleanup_documents [--hours 24] [--dry-run]` | Retention policy: expire unpaid requests and scans nobody did, delete abandoned uploads, old files of failed jobs and old digital copies |
 | `python manage.py seed_demo [--password <pw>]` | Demonstration data: demo accounts, printers, requests in every state |
@@ -383,7 +389,9 @@ printing/             Chapify application
   api_docs.py         OpenAPI schema and Swagger UI
   permissions.py      administrator rule (RBAC)
   views.py            web pages and REST API
-  management/         cleanup_documents, seed_demo, printer_station_key
+  management/         cleanup_documents, seed_demo, printer_station_key, run_printer_hub
+  printer_hub.py      the printer hub (pairs printers, runs a print station per printer)
+  request_details.py  explanation of a request's state for the administrator
   tests/              automated tests
 gateway_service/      Chapify Pay: separate Django project (test payment gateway, port 8001)
 print_station/        print station program (one per printer)

@@ -4,7 +4,7 @@
 {% block title %}Printers{% endblock %}
 
 {% block content %}
-<div class="page-head"><div><h1>Printers</h1><p>Chapify manages the printers; each printer's print station does the printing and reports the printer's status. A printer is offline until its station connects. Public printers can be used by every customer, an organisation's printers only by its confirmed members.</p></div></div>
+<div class="page-head"><div><h1>Printers</h1><p>Switch printers on and off here. A printer that is on prints through its print station, which reports whether it is available, printing or has a problem; a printer that is off receives no jobs. Public printers can be used by every customer, an organisation's printers only by its confirmed members.</p></div></div>
 
 <form method="get" class="filters">
   <div class="field">
@@ -25,12 +25,23 @@
   <div class="btn-row"><button type="submit" class="btn">Filter</button>{% if selected_country or selected_owner %}<a class="btn btn-quiet" href="{% url 'admin_printers' %}">Clear</a>{% endif %}</div>
 </form>
 
+{% if printers %}
+<form method="post" action="{% url 'admin_printers_power' %}" class="btn-row section-tight">
+  {% csrf_token %}
+  <input type="hidden" name="country" value="{{ selected_country }}">
+  <input type="hidden" name="owner" value="{{ selected_owner }}">
+  <span class="small muted">{{ on_count }} of {{ printers|length }} printer{{ printers|length|pluralize }} on{% if selected_country or selected_owner %} in this selection{% endif %}.</span>
+  <button type="submit" name="power" value="on" class="btn btn-sm">Switch all on</button>
+  <button type="submit" name="power" value="off" class="btn btn-sm btn-quiet">Switch all off</button>
+</form>
+{% endif %}
+
 <div>
   <section class="sheet sheet-flush">
     {% if printers %}
     <div class="table-wrap">
       <table class="data">
-        <thead><tr><th>Printer</th><th>Used by</th><th>Status</th><th>Print station</th><th class="num">Jobs</th><th>Actions</th></tr></thead>
+        <thead><tr><th>Printer</th><th>Used by</th><th>Power and status</th><th>Print station</th><th class="num">Jobs</th><th>Actions</th></tr></thead>
         <tbody>
         {% for printer in printers %}
           <tr>
@@ -38,6 +49,8 @@
             <td>
               <form method="post" action="{% url 'admin_printer_owner' printer.pk %}" class="btn-row" data-autosubmit>
                 {% csrf_token %}
+                <input type="hidden" name="country" value="{{ selected_country }}">
+                <input type="hidden" name="owner" value="{{ selected_owner }}">
                 <label class="visually-hidden" for="owner-{{ printer.pk }}">Who can use {{ printer.printer_name }}</label>
                 <select id="owner-{{ printer.pk }}" name="organization" class="select-wide">
                   <option value="">Everyone (public)</option>
@@ -46,7 +59,21 @@
                 <noscript><button type="submit" class="btn btn-sm">Apply</button></noscript>
               </form>
             </td>
-            <td><span class="status status-{{ printer.printer_status|status_tone }}">{{ printer.get_printer_status_display }}</span></td>
+            <td>
+              <form method="post" action="{% url 'admin_printer_power' printer.pk %}" class="power-row">
+                {% csrf_token %}
+                <input type="hidden" name="country" value="{{ selected_country }}">
+                <input type="hidden" name="owner" value="{{ selected_owner }}">
+                {% if printer.is_on %}
+                  <button type="submit" name="power" value="off" class="btn btn-sm">Turn off</button>
+                  <span class="status status-{{ printer.printer_status|status_tone }}">{{ printer.get_printer_status_display }}</span>
+                  {% if printer.printer_status == "OFFLINE" and not printer.station_connected %}<br><span class="small subtle">On, but no print station is connected</span>{% endif %}
+                {% else %}
+                  <button type="submit" name="power" value="on" class="btn btn-sm btn-primary">Turn on</button>
+                  <span class="status status-neutral">Off</span>
+                {% endif %}
+              </form>
+            </td>
             <td>
               {% if printer.has_station %}
                 {% if printer.station_connected %}
@@ -57,7 +84,7 @@
                 {% else %}
                   Waiting for the station to connect
                 {% endif %}
-                <br><span class="small subtle">Key {{ printer.station_key_prefix }}…{% if printer.station_info %} · {{ printer.station_info }}{% endif %}</span>
+                {% if not printer.run_by_hub %}<br><span class="small subtle">Key {{ printer.station_key_prefix }}…{% if printer.station_info %} · {{ printer.station_info }}{% endif %}</span>{% endif %}
                 <br><span class="small subtle">Scanner{% if printer.waiting_scan_count %}: {{ printer.waiting_scan_count }} scan{{ printer.waiting_scan_count|pluralize }} waiting{% else %} ready{% endif %}</span>
               {% else %}
                 <span class="muted">No print station connected</span>
@@ -67,9 +94,12 @@
             <td>
               <form method="post" action="{% url 'admin_printer_station' printer.pk %}" class="btn-row">
                 {% csrf_token %}
-                {% if printer.has_station %}
+                {% if printer.run_by_hub %}
+                  <span class="small subtle">Simulated by the printer hub</span>
+                  <button type="submit" class="btn btn-sm btn-quiet">Use a separate print station</button>
+                {% elif printer.has_station %}
                   <button type="submit" class="btn btn-sm">New station key</button>
-                  <button type="submit" name="action" value="disconnect" class="btn btn-sm btn-quiet">Disconnect</button>
+                  <button type="submit" name="action" value="disconnect" class="btn btn-sm btn-quiet">Disconnect (back to the hub)</button>
                 {% else %}
                   <button type="submit" class="btn btn-sm">Connect a print station</button>
                 {% endif %}
@@ -100,7 +130,7 @@
     <h3>Public and organisation printers</h3>
     <p class="small muted">A public printer (shopping centre, shop, station) can be used by every customer. A printer reserved for an organisation can be used only by its confirmed members; choose this in the <strong>Used by</strong> column; the change applies at once.</p>
     <h3 class="sheet-subhead">Print stations</h3>
-    <p class="small muted">A print station is the separate program that runs next to a printer. It asks Chapify for jobs, downloads each document, prints it and reports the result. It also runs the printer's scanner and reports the printer's status (available, offline, error), paper and toner. Use <strong>Connect a print station</strong> to get its key; if the station stops responding for 60 seconds, the printer becomes offline.</p>
+    <p class="small muted">A print station is the separate program that runs next to a printer. It asks Chapify for jobs, downloads each document, prints it and reports the result. It also runs the printer's scanner and reports the printer's status (available, offline, error), paper and toner. In the demonstration the <strong>printer hub</strong> (started by <code>start_demo.bat</code>) runs a station for every printer and pairs them by itself. For a station on another computer use <strong>Use a separate print station</strong> to get its key. If a station stops responding for 60 seconds, its printer becomes offline.</p>
   </section>
   </div>
 </div>

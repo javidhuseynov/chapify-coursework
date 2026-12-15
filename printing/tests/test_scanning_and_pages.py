@@ -172,7 +172,7 @@ class PageSelectionWorkflowTests(ChapifyTestCase):
     def test_station_job_describes_the_selected_pages(self):
         admin = self.make_admin()
         Printer.objects.all().delete()
-        printer = Printer.objects.create(printer_name="P", location="L")
+        printer = Printer.objects.create(is_on=True, printer_name="P", location="L")
         key = stations.issue_station_key(printer, admin)
         self.make_paid_request(self.user, page_range="2,4-5")
 
@@ -226,8 +226,8 @@ class ScanTestCase(StationTestMixin, ChapifyTestCase):
         self.admin = self.make_admin()
         self.user = self.make_user()
         Printer.objects.all().delete()
-        self.printer = Printer.objects.create(printer_name="Library Printer", location="Library")
-        self.other_printer = Printer.objects.create(printer_name="Faculty Printer", location="Faculty")
+        self.printer = Printer.objects.create(is_on=True, printer_name="Library Printer", location="Library")
+        self.other_printer = Printer.objects.create(is_on=True, printer_name="Faculty Printer", location="Faculty")
         self.key = self.connect_station()
         self.heartbeat(self.key)
         self.printer.refresh_from_db()
