@@ -49,7 +49,7 @@ class OrganizationTestCase(ChapifyTestCase):
         self.ut_printer = services.add_printer("UT Library", "Library", self.admin, "EE", "Tartu", self.ut)
         # As if their print stations were running (new printers are offline until then).
         Printer.objects.filter(pk__in=[self.vu_printer.pk, self.ut_printer.pk]).update(
-            printer_status=Printer.STATUS_AVAILABLE
+            printer_status=Printer.STATUS_AVAILABLE, is_on=True
         )
         self.vu_printer.refresh_from_db()
         self.ut_printer.refresh_from_db()

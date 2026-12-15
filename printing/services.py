@@ -242,6 +242,9 @@ def check_printer(user, document, options):
             f"You cannot use {printer.printer_name}: it belongs to an organisation you are not a member of."
         )
 
+    if printer is not None and not printer.is_on:
+        raise WorkflowError(f"{printer.printer_name} is switched off at the moment. Choose another printer.")
+
     return printer
 
 
@@ -715,10 +718,10 @@ def finish_print_job(job, success, failure_reason="", actor=None):
         job.refresh_from_db()
 
         if job.printer_id:
-            Printer.objects.filter(
-                pk=job.printer_id,
-                printer_status=Printer.STATUS_BUSY,
-            ).update(printer_status=Printer.STATUS_AVAILABLE)
+            # The printer is free again, or off if it was switched off while printing.
+            busy = Printer.objects.filter(pk=job.printer_id, printer_status=Printer.STATUS_BUSY)
+            busy.filter(is_on=True).update(printer_status=Printer.STATUS_AVAILABLE)
+            busy.filter(is_on=False).update(printer_status=Printer.STATUS_OFFLINE)
 
         print_request = job.print_request
         if print_request.status == PrintRequest.STATUS_PAYMENT_CONFIRMED:
@@ -1049,6 +1052,53 @@ def add_printer(printer_name, location, actor, country=None, city="", organizati
         user=actor,
     )
     return printer
+
+
+def set_printer_power(printers, on, actor):
+    """Switch printers on or off. Returns how many changed.
+
+    Switching on: the printer takes the status its print station last
+    reported (offline if no station is connected). Switching off: the printer
+    is offline at once; a job it is printing is finished first, and scans
+    waiting at it are cancelled (the customer cannot scan there any more).
+    """
+    from . import stations  # stations imports services
+
+    changed = 0
+    now = timezone.now()
+
+    for printer in printers:
+        with transaction.atomic():
+            printer = Printer.objects.select_for_update().get(pk=printer.pk)
+
+            if printer.is_on == on:
+                continue
+
+            printer.is_on = on
+
+            if printer.printer_status != Printer.STATUS_BUSY:
+                if on and printer.reported_status and stations.is_connected(printer, now):
+                    printer.printer_status = printer.reported_status
+                else:
+                    printer.printer_status = Printer.STATUS_OFFLINE
+
+            printer.save(update_fields=["is_on", "printer_status"])
+            audit(
+                AuditLog.EVENT_ADMIN_ACTION,
+                f"Administrator {actor.username} switched {printer.printer_name} {'on' if on else 'off'}"
+                f" (status now {printer.get_printer_status_display().lower()}).",
+                user=actor,
+            )
+            changed += 1
+
+        if not on:
+            for scan in ScanRequest.objects.filter(printer=printer, status=ScanRequest.STATUS_WAITING):
+                try:
+                    cancel_scan_request(scan, None, reason="the printer was switched off")
+                except WorkflowError:
+                    pass
+
+    return changed
 
 
 def set_printer_owner(printer, organization, actor):

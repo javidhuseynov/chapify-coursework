@@ -1,0 +1,132 @@
+{% extends "printing/base.html" %}
+{% load chapify %}
+
+{% block title %}Request #{{ item.id }}{% endblock %}
+
+{% block content %}
+<p class="small"><a href="{% url 'admin_requests' %}">← All requests</a></p>
+<div class="page-head">
+  <div>
+    <h1>Request #{{ item.id }} <span class="status status-{{ item.status|status_tone }}">{{ item.get_status_display }}</span></h1>
+    <p>{{ item.document.file_name }} · {{ item.user.username }} · created {{ item.created_at|date:"j M Y, H:i" }}</p>
+  </div>
+  {% if explanation.can_retry %}
+  <div class="page-actions">
+    <form method="post" action="{% url 'admin_retry_print_job' job.id %}">
+      {% csrf_token %}
+      <input type="hidden" name="back" value="request">
+      <button type="submit" class="btn btn-primary">Print again</button>
+    </form>
+  </div>
+  {% endif %}
+</div>
+
+<section class="sheet">
+  <h2>{{ explanation.headline }}</h2>
+  {% for line in explanation.details %}<p>{{ line }}</p>{% empty %}<p class="muted">Nothing else to report.</p>{% endfor %}
+</section>
+
+<div class="grid grid-2 section">
+  <section class="sheet">
+    <h3>Customer</h3>
+    <table class="kv">
+      <tr><th>User</th><td>{{ item.user.username }}<br><span class="subtle">{{ item.user.email }}</span></td></tr>
+      <tr><th>Customer type</th><td>{% if customer_organization %}Member of {{ customer_organization.name }}{% else %}Regular customer{% endif %}</td></tr>
+      <tr><th>Account</th><td>{{ item.user.profile.get_account_status_display }}</td></tr>
+    </table>
+
+    <h3 class="sheet-subhead">Document and settings</h3>
+    <table class="kv">
+      <tr><th>File</th><td>{{ item.document.file_name }}{% if item.document.is_scan %} <span class="small subtle">(scanned at a printer)</span>{% endif %}</td></tr>
+      <tr><th>Pages</th><td>{{ item.document.page_count|default:item.document_pages }} in the file; {{ item.document_pages }} selected{% if item.settings.page_range %} (p. {{ item.settings.page_range|page_list }}){% endif %}</td></tr>
+      <tr><th>Output</th><td>{{ item.get_output_display }}</td></tr>
+      {% if item.prints_copies %}
+      <tr><th>Print settings</th><td>{{ item.settings.copies }} cop{{ item.settings.copies|pluralize:"y,ies" }}, {{ item.settings.get_color_mode_display|lower }}, {{ item.settings.paper_format }}, {{ item.settings.get_duplex_mode_display|lower }}</td></tr>
+      <tr><th>Chosen printer</th><td>{% if item.printer %}{{ item.printer.printer_name }}<br><span class="subtle">{{ item.printer.location }}, {{ item.printer.place }}{% if item.printer.organization %} · {{ item.printer.organization.name }}{% else %} · public{% endif %}</span>{% else %}Any printer the customer may use{% endif %}</td></tr>
+      {% endif %}
+      <tr><th>File kept</th><td>{% if item.document.has_file %}Yes{% else %}No (deleted after printing, cancelling or by the retention policy){% endif %}</td></tr>
+    </table>
+  </section>
+
+  <section class="sheet">
+    <h3>Price</h3>
+    <table class="kv">
+      {% if item.scan_fee %}<tr><th>Scanning</th><td class="num">{{ item.scan_fee }} EUR</td></tr>{% endif %}
+      {% if item.prints_copies %}<tr><th>Printing</th><td class="num">{{ item.print_fee }} EUR</td></tr>{% endif %}
+      <tr><th>Total</th><td class="num"><strong>{{ item.total_price }} EUR</strong></td></tr>
+    </table>
+
+    <h3 class="sheet-subhead">Print job</h3>
+    {% if job %}
+    <table class="kv">
+      <tr><th>Job</th><td>#{{ job.id }} <span class="status status-{{ job.job_status|status_tone }}">{{ job.get_job_status_display }}</span></td></tr>
+      <tr><th>Printer</th><td>{% if job.printer %}{{ job.printer.printer_name }} <span class="status status-{% if job.printer.is_on %}{{ job.printer.printer_status|status_tone }}{% else %}neutral{% endif %}">{% if job.printer.is_on %}{{ job.printer.get_printer_status_display }}{% else %}Off{% endif %}</span>{% else %}Not assigned yet{% endif %}</td></tr>
+      <tr><th>Queued</th><td>{{ job.created_at|date:"j M Y, H:i:s" }}</td></tr>
+      {% if job.started_at %}<tr><th>Started</th><td>{{ job.started_at|date:"j M Y, H:i:s" }}</td></tr>{% endif %}
+      {% if job.completed_at %}<tr><th>Finished</th><td>{{ job.completed_at|date:"j M Y, H:i:s" }}</td></tr>{% endif %}
+      {% if job.failure_reason %}<tr><th>Reason</th><td>{{ job.failure_reason }}</td></tr>{% endif %}
+    </table>
+    {% elif item.prints_copies %}
+    <p class="small muted">A print job is created when the payment is confirmed.</p>
+    {% else %}
+    <p class="small muted">Nothing is printed: the customer ordered only a digital copy.</p>
+    {% endif %}
+
+    {% if scan %}
+    <h3 class="sheet-subhead">Scan</h3>
+    <table class="kv">
+      <tr><th>Scan</th><td>#{{ scan.id }} <span class="status status-{{ scan.status|status_tone }}">{{ scan.get_status_display }}</span></td></tr>
+      <tr><th>Printer</th><td>{{ scan.printer.printer_name|default:"—" }}</td></tr>
+      <tr><th>Requested</th><td>{{ scan.created_at|date:"j M Y, H:i:s" }}</td></tr>
+    </table>
+    {% endif %}
+  </section>
+</div>
+
+<section class="sheet sheet-flush section">
+  <div class="sheet-head"><h2>Payments</h2></div>
+  {% if payments %}
+  <div class="table-wrap">
+    <table class="data">
+      <thead><tr><th>Started</th><th class="num">Amount</th><th>Result</th><th>Gateway transaction</th><th>Payment reference</th></tr></thead>
+      <tbody>
+      {% for payment in payments %}
+        <tr>
+          <td class="nowrap">{{ payment.payment_date|date:"j M Y, H:i:s" }}</td>
+          <td class="num">{{ payment.amount }} {{ payment.currency }}</td>
+          <td><span class="status status-{{ payment.payment_status|status_tone }}">{{ payment.get_payment_status_display }}</span></td>
+          <td class="ref">{{ payment.gateway_reference|default:"—" }}</td>
+          <td class="ref small">{{ payment.reference }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="empty"><p>No payment has been started.</p></div>
+  {% endif %}
+</section>
+
+<section class="sheet sheet-flush section">
+  <div class="sheet-head"><h2>What happened</h2></div>
+  {% if events %}
+  <div class="table-wrap">
+    <table class="data">
+      <thead><tr><th>Time</th><th>Event</th><th>Details</th><th>By</th></tr></thead>
+      <tbody>
+      {% for event in events %}
+        <tr>
+          <td class="nowrap">{{ event.event_timestamp|date:"j M Y, H:i:s" }}</td>
+          <td class="nowrap">{{ event.get_event_type_display }}</td>
+          <td>{{ event.description }}</td>
+          <td>{{ event.user.username|default:"system" }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="empty"><p>No events recorded.</p></div>
+  {% endif %}
+</section>
+{% endblock %}

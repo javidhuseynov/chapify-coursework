@@ -99,11 +99,11 @@ class ChapifyTestCase(TestCase):
     def _callSetUp(self):
         # Login lockout counters live in the cache: every test starts clean.
         cache.clear()
-        # The printer created by the migrations is offline until a print station
-        # connects; tests act as if its station were running.
+        # The printer created by the migrations is off and has no print station;
+        # tests act as if it were switched on and its station were running.
         from printing.models import Printer
 
-        Printer.objects.filter(pk=self.printer_id()).update(printer_status=Printer.STATUS_AVAILABLE)
+        Printer.objects.filter(pk=self.printer_id()).update(printer_status=Printer.STATUS_AVAILABLE, is_on=True)
         super()._callSetUp()
 
     def station_print(self, printer=None, success=True, reason="Paper jam."):

@@ -56,6 +56,14 @@ def run(browser, prefix, viewport):
     errors = []
     page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
 
+    if prefix == "desktop-":
+        # Every printer starts switched off: the administrator switches them on first.
+        login(page, "demo_admin")
+        page.goto(BASE + "/admin-printers/")
+        page.click("text=Switch all on")
+        page.wait_for_load_state("networkidle")
+        context.clear_cookies()
+
     shoot(page, f"{prefix}01-login", "/login/")
     shoot(page, f"{prefix}02-register", "/register/")
 
@@ -108,6 +116,7 @@ def run(browser, prefix, viewport):
     login(page, "demo_admin")
     shoot(page, f"{prefix}20-admin-overview")
     shoot(page, f"{prefix}21-admin-requests", "/admin-requests/")
+    shoot(page, f"{prefix}21b-admin-request-details", "/admin-requests/2/")
     shoot(page, f"{prefix}22-admin-users", "/admin-users/")
     shoot(page, f"{prefix}22b-admin-organisations", "/admin-organisations/")
     shoot(page, f"{prefix}23-admin-payments", "/admin-transactions/")

@@ -43,11 +43,13 @@ def check_server_url(server):
 
 
 class ChapifyClient:
-    def __init__(self, server, key, timeout=15):
+    def __init__(self, server, key, timeout=15, station_name=None):
         check_server_url(server)
         self.server = server.rstrip("/") + "/"
         self.key = key
         self.timeout = timeout
+        # Shown on Chapify's Printers page (e.g. "Chapify Printer Hub 1.1.0").
+        self.station_name = station_name or f"Chapify Print Station {VERSION}"
 
     def _request(self, method, path, data=None, expect_json=True, files=None):
         body = None
@@ -103,7 +105,7 @@ class ChapifyClient:
                 "message": message,
                 "paper_sheets": paper_sheets,
                 "toner_percent": toner_percent,
-                "station": f"Chapify Print Station {VERSION}",
+                "station": self.station_name,
             },
         )
         return data

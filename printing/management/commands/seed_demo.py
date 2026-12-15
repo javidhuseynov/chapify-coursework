@@ -83,6 +83,8 @@ def create_organizations_and_printers():
                 "country": country,
                 "city": city,
                 "organization": organizations[owner] if owner else None,
+                # On while the demo history is created; all are switched off at the end.
+                "is_on": True,
                 "printer_status": Printer.STATUS_OFFLINE,
             },
         )
@@ -152,7 +154,7 @@ class Command(BaseCommand):
             Printer.objects.filter(pk=at_printer.pk).update(printer_status=Printer.STATUS_AVAILABLE)
             job = services.start_next_print_job(at_printer)
             services.finish_print_job(
-                job, success, "" if success else "Paper jam (reported by the print station).", actor=admin
+                job, success, "" if success else "Paper jam (reported by the print station)", actor=admin
             )
             Printer.objects.filter(pk=at_printer.pk).update(printer_status=Printer.STATUS_OFFLINE)
 
@@ -214,6 +216,11 @@ class Command(BaseCommand):
 
         # 8. An employee of a company prints at the office printer (waiting for payment).
         new_request(worker, "delivery_schedule.pdf", 3, printer=printers["Northbalt Office Printer"])
+
+        # Every printer starts switched off: the administrator turns them on in Chapify.
+        Printer.objects.filter(pk__in=[item.pk for item in printers.values()]).update(
+            is_on=False, printer_status=Printer.STATUS_OFFLINE
+        )
 
         self.stdout.write(self.style.SUCCESS("Demo data created."))
         self.stdout.write("Accounts (all with the same password):")

@@ -29,7 +29,9 @@ KEY_PREFIX = "prn_"
 STATION_STATUSES = (Printer.STATUS_AVAILABLE, Printer.STATUS_OFFLINE, Printer.STATUS_ERROR)
 
 
-def _who(actor):
+def _who(actor, by=None):
+    if by:
+        return by
     return f"Administrator {actor.username}" if actor is not None else "The command line"
 
 
@@ -37,7 +39,7 @@ def hash_key(raw_key: str) -> str:
     return hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
 
 
-def issue_station_key(printer, actor):
+def issue_station_key(printer, actor, by=None):
     """Generate a new key for ``printer``; any previous key stops working.
 
     The printer is OFFLINE until the station's first heartbeat. Returns the
@@ -52,11 +54,12 @@ def issue_station_key(printer, actor):
         printer.station_key_prefix = raw_key[:12]
         printer.station_last_seen_at = None
         printer.station_info = ""
+        printer.reported_status = ""
         printer.printer_status = Printer.STATUS_OFFLINE
         printer.save()
         audit(
             AuditLog.EVENT_PRINT_STATION,
-            f"{_who(actor)} generated a print station key for {printer.printer_name} "
+            f"{_who(actor, by)} generated a print station key for {printer.printer_name} "
             f"({printer.station_key_prefix}...). The printer is offline until the station connects.",
             user=actor,
         )
@@ -79,12 +82,13 @@ def disconnect_station(printer, actor):
         printer.station_info = ""
         printer.paper_sheets = None
         printer.toner_percent = None
+        printer.reported_status = ""
         printer.printer_status = Printer.STATUS_OFFLINE
         printer.save()
         audit(
             AuditLog.EVENT_PRINT_STATION,
             f"{_who(actor)} disconnected the print station of {printer.printer_name}. "
-            "The printer is offline until a print station connects again.",
+            "The printer is offline until a print station connects again (the printer hub pairs it again if it is running).",
             user=actor,
         )
 
@@ -118,9 +122,12 @@ def record_heartbeat(printer, status, message="", paper_sheets=None, toner_perce
         if station_info:
             printer.station_info = station_info[:150]
 
+        printer.reported_status = status
+
         # While a job is printing the printer stays BUSY; the job result frees it.
+        # A printer switched off in Chapify stays OFFLINE whatever the station reports.
         if old_status != Printer.STATUS_BUSY:
-            printer.printer_status = status
+            printer.printer_status = status if printer.is_on else Printer.STATUS_OFFLINE
 
         printer.save()
 

@@ -16,7 +16,7 @@
       <tbody>
       {% for item in page_obj %}
         <tr>
-          <td class="ref">#{{ item.id }}</td>
+          <td class="ref"><a href="{% url 'admin_request_detail' item.id %}">#{{ item.id }}</a></td>
           <td>{{ item.user.username }}</td>
           <td>{{ item.document.file_name }}{% if item.document.is_scan %}<br><span class="small subtle">Scan · {{ item.get_output_display|lower }}</span>{% endif %}</td>
           <td class="num">{% if item.prints_copies %}{{ item.document_pages }} × {{ item.settings.copies }}{% else %}{{ item.document_pages }}{% endif %}{% if item.settings.page_range %}<br><span class="small subtle">p. {{ item.settings.page_range|page_list }}</span>{% endif %}</td>

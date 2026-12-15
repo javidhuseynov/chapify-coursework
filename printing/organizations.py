@@ -118,9 +118,9 @@ def usable_printers_q(organization):
 
 
 def printers_for(user):
-    """All printers the user may use, ordered by country, city and name."""
+    """All printers the user may use that are switched on, ordered by country, city and name."""
     return (
-        Printer.objects.filter(usable_printers_q(user_organization(user)))
+        Printer.objects.filter(usable_printers_q(user_organization(user)), is_on=True)
         .select_related("organization")
         .order_by("country", "city", "printer_name", "id")
     )
