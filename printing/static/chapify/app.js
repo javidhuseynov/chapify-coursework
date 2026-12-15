@@ -86,6 +86,15 @@
     });
   });
 
+  // Admin choices that apply as soon as they are made (e.g. who can use a printer).
+  // Without JavaScript the form shows an Apply button instead.
+  document.querySelectorAll("form[data-autosubmit]").forEach(function (autoForm) {
+    autoForm.addEventListener("change", function () {
+      autoForm.querySelectorAll("select").forEach(function (select) { select.setAttribute("aria-busy", "true"); });
+      autoForm.submit();
+    });
+  });
+
   // 2. Print settings: page selection, output choice and live price estimate.
   var dataNode = document.getElementById("pricing-data");
   var form = document.querySelector("[data-price-form]");

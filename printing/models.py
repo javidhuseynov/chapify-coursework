@@ -381,11 +381,12 @@ class Printer(models.Model):
     organization = models.ForeignKey(
         Organization, on_delete=models.PROTECT, null=True, blank=True, related_name="printers"
     )
-    printer_status = models.CharField(max_length=20, choices=STATUS_CHOICES, default=STATUS_AVAILABLE)
+    # Reported by the printer's print station; OFFLINE while no station is connected.
+    printer_status = models.CharField(max_length=20, choices=STATUS_CHOICES, default=STATUS_OFFLINE)
 
-    # Print station (separate application, see print_station/). A printer with a
-    # station key receives jobs only through the printer API; without one it is
-    # driven by the built-in simulator. Only the SHA-256 hash of the key is stored.
+    # Print station (separate application, see print_station/). Every printer
+    # prints through its station, which receives jobs through the printer API.
+    # Only the SHA-256 hash of the key is stored.
     station_key_hash = models.CharField(max_length=64, blank=True, default="", db_index=True)
     station_key_prefix = models.CharField(max_length=12, blank=True, default="")
     station_last_seen_at = models.DateTimeField(null=True, blank=True)

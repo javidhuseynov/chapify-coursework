@@ -21,7 +21,6 @@ README (developer guide); this guide covers daily administration.
 |---|---|
 | Counters | Waiting to print, printed today, failed jobs, paid today, open requests, scans waiting at printers |
 | Print queue | Jobs that are queued or printing, and which printer they use |
-| Print next job | Runs one step of the simulated print server (tick *Simulate a printer fault* to demonstrate a failure) |
 | Failed jobs | Failure reason and a **Print again** button |
 | Printers | Current status of each printer |
 | Recent activity | The latest security and workflow events (full list: **Audit log**) |
@@ -33,16 +32,10 @@ pages and the total confirmed amount.
 
 ### Processing the queue
 
-Printers connected to a **print station** (section 5) take their jobs by themselves. For printers
-without a station, press **Print next job** for each job, or start the built-in simulator in a
-second command window (with the virtual environment activated):
-
-```bat
-python manage.py run_print_simulator
-python manage.py run_print_simulator --fail-rate 0.2
-```
-
-It processes jobs continuously until Ctrl+C. `--fail-rate 0.2` makes 20 % of jobs fail.
+Every printer prints through its **print station** (section 5): the station takes the jobs by
+itself, prints them and reports the result. There is nothing to press in Chapify. A printer whose
+station is not running is *Offline*, and jobs for it wait in the queue. To demonstrate a failure,
+tick *Jam the next job* in the station window, then *Clear jam* and **Print again** here.
 
 ### Printing a failed job again
 
@@ -101,18 +94,19 @@ domains, number of members and printers.
 - Each request goes to the printer the customer chose, and waits there if that printer is busy or
   offline (the customer is going there to collect it). Requests made through the API without a
   printer go to any available printer the customer may use.
+- **Used by**: choose *Everyone (public)* or an organisation; the change applies as soon as you
+  choose (there is no Save button) and is written to the audit log.
 - **Connect a print station**: generates the printer's **station key** and shows it once, with the
   command to start the station. The printer stays *Offline* until the station connects. The key
   works only for the printer API and only for this printer's jobs; Chapify stores only its
   fingerprint (hash). **New station key** replaces it (the old one stops working); **Disconnect**
-  removes it and returns the printer to the built-in simulator.
+  removes it and the printer stays offline until a station connects again.
 - The **Print station** column shows *Connected, last seen …*, the reported paper and toner, the
   key's first characters and the station version, or *Not responding since …*.
-- A station reports its own status: switched off → *Offline*; jam, no paper or no toner →
-  *Error*. These printers' status cannot be set by hand.
+- The status is never set by hand: the station reports it (switched off → *Offline*; jam, no
+  paper or no toner → *Error*). A new printer, or one whose station is not running, is *Offline*.
 - If a station stops sending heartbeats for 60 seconds, Chapify marks the printer *Offline* and
   fails the job it was printing (reason *Print station stopped responding*); use **Print again**.
-- Printers without a station: **Change status** to Available, Offline or Error by hand.
 - **Scanning**: only printers with a print station can scan (the station runs the scanner). The
   **Print station** column shows *Scanner ready* or how many scans are waiting there. Students
   choose the printer in Chapify; the scan is started at the station (its **Scanner** panel).

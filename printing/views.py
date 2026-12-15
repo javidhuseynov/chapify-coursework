@@ -1028,25 +1028,6 @@ def admin_audit(request):
     )
 
 
-@chapify_admin_required
-@require_POST
-def admin_process_print_job(request):
-    """Demo control for the simulated print server: process the next queued job."""
-    job = services.process_next_print_job(
-        force_failure=request.POST.get("simulate_failure") == "1",
-        actor=request.user,
-    )
-
-    if job is None:
-        messages.info(request, "No job could be processed: the queue is empty or no printer is available.")
-    elif job.job_status == PrintJob.STATUS_COMPLETED:
-        messages.success(request, f"Print job #{job.id} completed on {job.printer}.")
-    else:
-        messages.warning(request, f"Print job #{job.id} failed: {job.failure_reason}")
-
-    return redirect("admin_dashboard")
-
-
 USER_ACTIONS = {
     "block": ("status", Profile.STATUS_BLOCKED, "blocked"),
     "unblock": ("status", Profile.STATUS_ACTIVE, "unblocked"),
@@ -1165,7 +1146,7 @@ def admin_transactions(request):
 
 @chapify_admin_required
 def admin_printers(request):
-    """Printer resources: add printers, choose who may use them, change their availability."""
+    """Printer resources: add printers, choose who may use them, connect their print stations."""
     if request.method == "POST":
         form = AddPrinterForm(request.POST)
 
@@ -1233,10 +1214,6 @@ def admin_printers(request):
             "organizations": Organization.objects.all(),
             "selected_country": country_filter,
             "selected_owner": owner_filter,
-            "manual_statuses": [
-                (value, label) for value, label in Printer.STATUS_CHOICES
-                if value in services.MANUAL_PRINTER_STATUSES
-            ],
         },
     )
 
@@ -1319,21 +1296,6 @@ def admin_organization_action(request, organization_id):
         messages.error(request, str(error))
 
     return redirect("admin_organizations")
-
-
-@chapify_admin_required
-@require_POST
-def admin_printer_status(request, printer_id):
-    printer = get_object_or_404(Printer, pk=printer_id)
-
-    try:
-        services.set_printer_status(printer, request.POST.get("printer_status", ""), request.user)
-    except services.WorkflowError as error:
-        messages.error(request, str(error))
-    else:
-        messages.success(request, f"{printer.printer_name} is now {printer.get_printer_status_display()}.")
-
-    return redirect("admin_printers")
 
 
 @chapify_admin_required

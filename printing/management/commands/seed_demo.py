@@ -40,24 +40,26 @@ ORGANIZATIONS = [
     ("Northbalt Logistics (demo company)", Organization.KIND_COMPANY, "EE", "Tallinn", ["northbalt.example"]),
 ]
 
-# name, venue and address, country, city, organisation (None = public), status
+# name, venue and address, country, city, organisation (None = public).
+# All are offline until a print station connects (start_demo.bat starts one
+# for Library Printer 1).
 PRINTERS = [
-    ("Library Printer 1", "VU Kaunas Faculty, library, Muitinės g. 8", "LT", "Kaunas", "Vilnius University", "AVAILABLE"),
-    ("Faculty Printer 2", "VU Faculty of Mathematics and Informatics, Didlaukio g. 47", "LT", "Vilnius", "Vilnius University", "OFFLINE"),
-    ("KTU Santaka Printer", "Santaka Valley, K. Baršausko g. 59", "LT", "Kaunas", "Kaunas University of Technology", "AVAILABLE"),
-    ("Kaunas Mall Printer", "Shopping centre, ground floor by the main entrance", "LT", "Kaunas", None, "AVAILABLE"),
-    ("Vilnius Old Town Copy Point", "Grocery store, Pylimo g.", "LT", "Vilnius", None, "AVAILABLE"),
-    ("Vilnius Station Printer", "Railway station, main hall", "LT", "Vilnius", None, "AVAILABLE"),
-    ("Klaipėda Mall Printer", "Shopping centre, 1st floor", "LT", "Klaipėda", None, "BUSY"),
-    ("LU Library Printer", "University of Latvia library, Raiņa bulvāris", "LV", "Riga", "University of Latvia", "AVAILABLE"),
-    ("RTU Ķīpsala Printer", "RTU Ķīpsala campus, Ķīpsalas iela", "LV", "Riga", "Riga Technical University", "AVAILABLE"),
-    ("Riga Mall Printer", "Shopping centre, 2nd floor", "LV", "Riga", None, "AVAILABLE"),
-    ("Daugavpils Grocery Printer", "Grocery store, Rīgas iela", "LV", "Daugavpils", None, "ERROR"),
-    ("UT Library Printer", "University of Tartu library, ground floor", "EE", "Tartu", "University of Tartu", "AVAILABLE"),
-    ("TalTech Mektory Printer", "TalTech Mektory building, Raja tn", "EE", "Tallinn", "Tallinn University of Technology", "AVAILABLE"),
-    ("Tallinn Mall Printer", "Shopping centre, ground floor", "EE", "Tallinn", None, "AVAILABLE"),
-    ("Tartu Grocery Printer", "Grocery store, Riia mnt", "EE", "Tartu", None, "AVAILABLE"),
-    ("Northbalt Office Printer", "Northbalt Logistics office, 3rd floor", "EE", "Tallinn", "Northbalt Logistics (demo company)", "AVAILABLE"),
+    ("Library Printer 1", "VU Kaunas Faculty, library, Muitinės g. 8", "LT", "Kaunas", "Vilnius University"),
+    ("Faculty Printer 2", "VU Faculty of Mathematics and Informatics, Didlaukio g. 47", "LT", "Vilnius", "Vilnius University"),
+    ("KTU Santaka Printer", "Santaka Valley, K. Baršausko g. 59", "LT", "Kaunas", "Kaunas University of Technology"),
+    ("Kaunas Mall Printer", "Shopping centre, ground floor by the main entrance", "LT", "Kaunas", None),
+    ("Vilnius Old Town Copy Point", "Grocery store, Pylimo g.", "LT", "Vilnius", None),
+    ("Vilnius Station Printer", "Railway station, main hall", "LT", "Vilnius", None),
+    ("Klaipėda Mall Printer", "Shopping centre, 1st floor", "LT", "Klaipėda", None),
+    ("LU Library Printer", "University of Latvia library, Raiņa bulvāris", "LV", "Riga", "University of Latvia"),
+    ("RTU Ķīpsala Printer", "RTU Ķīpsala campus, Ķīpsalas iela", "LV", "Riga", "Riga Technical University"),
+    ("Riga Mall Printer", "Shopping centre, 2nd floor", "LV", "Riga", None),
+    ("Daugavpils Grocery Printer", "Grocery store, Rīgas iela", "LV", "Daugavpils", None),
+    ("UT Library Printer", "University of Tartu library, ground floor", "EE", "Tartu", "University of Tartu"),
+    ("TalTech Mektory Printer", "TalTech Mektory building, Raja tn", "EE", "Tallinn", "Tallinn University of Technology"),
+    ("Tallinn Mall Printer", "Shopping centre, ground floor", "EE", "Tallinn", None),
+    ("Tartu Grocery Printer", "Grocery store, Riia mnt", "EE", "Tartu", None),
+    ("Northbalt Office Printer", "Northbalt Logistics office, 3rd floor", "EE", "Tallinn", "Northbalt Logistics (demo company)"),
 ]
 
 
@@ -73,7 +75,7 @@ def create_organizations_and_printers():
         organizations[name] = organization
 
     printers = {}
-    for name, location, country, city, owner, status in PRINTERS:
+    for name, location, country, city, owner in PRINTERS:
         printer, _ = Printer.objects.update_or_create(
             printer_name=name,
             defaults={
@@ -81,7 +83,7 @@ def create_organizations_and_printers():
                 "country": country,
                 "city": city,
                 "organization": organizations[owner] if owner else None,
-                "printer_status": status,
+                "printer_status": Printer.STATUS_OFFLINE,
             },
         )
         printers[name] = printer
@@ -141,6 +143,19 @@ class Command(BaseCommand):
             options_.update(settings_overrides)
             return services.create_print_request(user, document, services.PrintOptions(**options_))
 
+        def printed_earlier(at_printer, success):
+            """Demo history: the job as a print station would have printed it.
+
+            The printer is available only for this moment; without a running
+            print station it is offline again afterwards.
+            """
+            Printer.objects.filter(pk=at_printer.pk).update(printer_status=Printer.STATUS_AVAILABLE)
+            job = services.start_next_print_job(at_printer)
+            services.finish_print_job(
+                job, success, "" if success else "Paper jam (reported by the print station).", actor=admin
+            )
+            Printer.objects.filter(pk=at_printer.pk).update(printer_status=Printer.STATUS_OFFLINE)
+
         def gateway(print_request, user, status):
             payment = services.initiate_payment(print_request, user)
             data = {
@@ -156,13 +171,13 @@ class Command(BaseCommand):
         # 1. Completed: paid and printed at the student's university printer.
         completed = new_request(student, "lecture_notes.pdf", 12, copies=2, printer=printer)
         gateway(completed, student, "APPROVED")
-        services.process_next_print_job(actor=admin)
+        printed_earlier(printer, success=True)
 
         # 2. Failed print job (can be retried from the dashboard): a regular
         #    customer at a public printer in a shopping centre.
         failed = new_request(student2, "thesis_draft.pdf", 30, color_mode="COLOR", printer=kaunas_mall)
         gateway(failed, student2, "APPROVED")
-        services.process_next_print_job(force_failure=True, actor=admin)
+        printed_earlier(kaunas_mall, success=False)
 
         # 3. Paid and waiting: the chosen faculty printer is offline.
         queued = new_request(

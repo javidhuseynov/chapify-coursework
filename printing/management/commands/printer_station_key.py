@@ -12,6 +12,10 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument("printer", help="Printer name or id.")
+        parser.add_argument(
+            "--key-only", action="store_true",
+            help="Print only the key (used by start_demo.bat to start a station).",
+        )
 
     def handle(self, *args, **options):
         value = options["printer"]
@@ -26,5 +30,6 @@ class Command(BaseCommand):
                                + ", ".join(Printer.objects.values_list("printer_name", flat=True)))
 
         raw_key = stations.issue_station_key(printer, actor=None)
-        self.stdout.write(f"Print station key for {printer.printer_name}:")
+        if not options["key_only"]:
+            self.stdout.write(f"Print station key for {printer.printer_name}:")
         self.stdout.write(raw_key)

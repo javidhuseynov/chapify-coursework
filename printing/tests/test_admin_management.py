@@ -140,24 +140,18 @@ class PrinterManagementTests(ChapifyTestCase):
         user = self.make_user()
         Printer.objects.all().delete()
         printer = Printer.objects.create(printer_name="Only", location="L")
-        self.client.post(reverse("admin_printer_status", args=[printer.pk]), {"printer_status": "OFFLINE"})
-        printer.refresh_from_db()
-        self.assertEqual(printer.printer_status, Printer.STATUS_OFFLINE)
+        self.assertEqual(printer.printer_status, Printer.STATUS_OFFLINE)  # no station yet
 
         self.make_paid_request(user)
-        self.assertIsNone(services.process_next_print_job())
+        self.assertIsNone(self.station_print())
 
-        self.client.post(reverse("admin_printer_status", args=[printer.pk]), {"printer_status": "AVAILABLE"})
-        self.assertEqual(services.process_next_print_job().job_status, PrintJob.STATUS_COMPLETED)
+        Printer.objects.filter(pk=printer.pk).update(printer_status=Printer.STATUS_AVAILABLE)  # station connected
+        self.assertEqual(self.station_print().job_status, PrintJob.STATUS_COMPLETED)
 
-    def test_busy_status_cannot_be_set_or_changed_manually(self):
-        printer = Printer.objects.create(printer_name="P", location="L")
-        with self.assertRaises(services.WorkflowError):
-            services.set_printer_status(printer, Printer.STATUS_BUSY, self.admin)
-
-        Printer.objects.filter(pk=printer.pk).update(printer_status=Printer.STATUS_BUSY)
-        with self.assertRaises(services.WorkflowError):
-            services.set_printer_status(printer, Printer.STATUS_OFFLINE, self.admin)
+    def test_owner_choice_applies_at_once(self):
+        response = self.client.get(reverse("admin_printers"))
+        self.assertContains(response, "data-autosubmit")
+        self.assertNotContains(response, 'name="printer_status"')
 
     def test_transactions_page_filters(self):
         user = self.make_user()
@@ -178,7 +172,7 @@ class RetryPrintJobTests(ChapifyTestCase):
         self.admin = self.make_admin()
         self.user = self.make_user()
         self.print_request = self.make_paid_request(self.user)
-        self.job = services.process_next_print_job(force_failure=True)
+        self.job = self.station_print(success=False)
 
     def test_retry_requeues_and_job_can_complete(self):
         self.client.force_login(self.admin)
@@ -191,7 +185,7 @@ class RetryPrintJobTests(ChapifyTestCase):
         self.assertEqual(self.job.failure_reason, "")
         self.assertEqual(self.print_request.status, PrintRequest.STATUS_PAYMENT_CONFIRMED)
 
-        finished = services.process_next_print_job()
+        finished = self.station_print()
         self.assertEqual(finished.job_status, PrintJob.STATUS_COMPLETED)
         self.print_request.refresh_from_db()
         self.assertEqual(self.print_request.status, PrintRequest.STATUS_COMPLETED)
