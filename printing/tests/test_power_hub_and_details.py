@@ -180,11 +180,12 @@ class PrinterHubTests(LiveServerTestCase):
         self.user = self.helper.make_user()
         self.admin = self.helper.make_admin()
         Printer.objects.all().delete()
+        self.hub_log = []
         self.kaunas = Printer.objects.create(printer_name="Kaunas", location="Mall")
         self.riga = Printer.objects.create(printer_name="Riga", location="Mall", country="LV")
         self.hub = PrinterHub(
             self.live_server_url, seconds_per_page=0, scan_after_seconds=0,
-            poll_interval=0.1, heartbeat_interval=0.2, log=lambda message: None,
+            poll_interval=0.1, heartbeat_interval=0.2, log=self.hub_log.append,
         )
         self.addCleanup(self.hub.stop)
 
@@ -195,7 +196,7 @@ class PrinterHubTests(LiveServerTestCase):
             if check():
                 return True
             time.sleep(0.2)
-        self.fail("timed out")
+        self.fail("timed out; hub log:\n" + "\n".join(self.hub_log[-30:]))
 
     def test_hub_pairs_printers_which_are_switched_on_in_chapify(self):
         self.assertEqual(self.hub.sync(), 2)
