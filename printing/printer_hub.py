@@ -76,6 +76,7 @@ class PrinterHub:
         paper_sheets=500,
         scan_file=None,
         log=_log,
+        threaded=True,
     ):
         self.server = server
         self.seconds_per_page = seconds_per_page
@@ -84,6 +85,8 @@ class PrinterHub:
         self.heartbeat_interval = heartbeat_interval
         self.paper_sheets = paper_sheets
         self.log = log
+        # threaded=False: the stations do nothing until step() is called (tests).
+        self.threaded = threaded
         self.managed = {}  # printer id -> ManagedPrinter
         self.first_sync = True
         self.scan_file = Path(scan_file) if scan_file else None
@@ -147,7 +150,8 @@ class PrinterHub:
         )
         managed = ManagedPrinter(printer, key, station)
         self.managed[printer.pk] = managed
-        managed.start()
+        if self.threaded:
+            managed.start()
         self.log(f"{name}: paired ({printer.place}, {'on' if printer.is_on else 'off'}).")
 
     # --- scanning -------------------------------------------------------------------
@@ -184,11 +188,17 @@ class PrinterHub:
         finally:
             self.stop()
 
+    def step(self):
+        """Without threads: one work cycle of every station (heartbeat, scans, one job)."""
+        for managed in list(self.managed.values()):
+            managed.station.step()
+
     def stop(self):
         for managed in self.managed.values():
             managed.stop()
         for managed in self.managed.values():
-            managed.thread.join(timeout=5)
+            if managed.thread.is_alive():
+                managed.thread.join(timeout=5)
         self.managed.clear()
 
 
