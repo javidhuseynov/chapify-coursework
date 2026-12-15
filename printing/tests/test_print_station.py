@@ -163,11 +163,12 @@ class PrinterApiTests(StationTestMixin, ChapifyTestCase):
         # The administrator can print it again once a printer is available.
         services.retry_print_job(self.job, self.admin)
 
-    def test_built_in_simulator_leaves_station_printers_alone(self):
+    def test_job_with_a_missing_file_fails_instead_of_printing(self):
         self.heartbeat(self.key)
-        self.assertIsNone(services.process_next_print_job())
+        self.job.print_request.document.delete_file_from_storage()
+        self.assertEqual(self.next_job(self.key).status_code, 204)
         self.job.refresh_from_db()
-        self.assertEqual(self.job.job_status, PrintJob.STATUS_QUEUED)
+        self.assertEqual((self.job.job_status, self.job.failure_reason), (PrintJob.STATUS_FAILED, "Document file is missing."))
 
     def test_station_takes_jobs_waiting_for_an_unavailable_printer(self):
         Printer.objects.filter(pk=self.printer.pk).update(station_key_hash="", printer_status=Printer.STATUS_OFFLINE)
@@ -175,10 +176,6 @@ class PrinterApiTests(StationTestMixin, ChapifyTestCase):
         key = self.connect_station(second)
         self.heartbeat(key)
         self.assertEqual(self.next_job(key).json()["id"], self.job.id)
-
-    def test_station_status_cannot_be_set_by_hand(self):
-        with self.assertRaises(services.WorkflowError):
-            services.set_printer_status(self.printer, Printer.STATUS_AVAILABLE, self.admin)
 
     def test_new_key_replaces_the_old_one(self):
         self.heartbeat(self.key)
@@ -205,7 +202,6 @@ class PrinterApiTests(StationTestMixin, ChapifyTestCase):
         PrintJob.objects.create(print_request=unpaid, job_status=PrintJob.STATUS_QUEUED)
         self.heartbeat(self.key)
         self.assertEqual(self.next_job(self.key).status_code, 204)
-        self.assertIsNone(services.process_next_print_job())
 
     def test_document_is_described_by_the_schema(self):
         self.client.force_login(self.admin)

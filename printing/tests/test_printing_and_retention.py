@@ -1,4 +1,4 @@
-"""Simulated print server and retention policy."""
+"""Print job lifecycle (as reported by print stations) and retention policy."""
 
 from datetime import timedelta
 from io import StringIO
@@ -25,7 +25,7 @@ class PrintJobLifecycleTests(ChapifyTestCase):
         self.assertIsNotNone(self.job.printer)
 
     def test_successful_print_completes_request_and_deletes_file(self):
-        job = services.process_next_print_job()
+        job = self.station_print()
 
         self.assertEqual(job.job_status, PrintJob.STATUS_COMPLETED)
         self.assertIsNotNone(job.started_at)
@@ -37,48 +37,43 @@ class PrintJobLifecycleTests(ChapifyTestCase):
         self.assertEqual(job.printer.printer_status, Printer.STATUS_AVAILABLE)
 
     def test_failed_print_marks_request_failed(self):
-        job = services.process_next_print_job(force_failure=True)
+        job = self.station_print(success=False)
 
         self.assertEqual(job.job_status, PrintJob.STATUS_FAILED)
-        self.assertEqual(job.failure_reason, "Simulated printer error.")
+        self.assertEqual(job.failure_reason, "Paper jam.")
         self.print_request.refresh_from_db()
         self.assertEqual(self.print_request.status, PrintRequest.STATUS_FAILED)
         # Kept so that an administrator can retry; removed by the retention policy later.
         self.assertTrue(self.print_request.document.has_file())
 
-    def test_missing_file_fails_the_job(self):
-        self.print_request.document.delete_file_from_storage()
-        job = services.process_next_print_job()
-        self.assertEqual(job.job_status, PrintJob.STATUS_FAILED)
-        self.assertEqual(job.failure_reason, "Document file is missing.")
-
     def test_no_available_printer_leaves_job_queued(self):
         Printer.objects.update(printer_status=Printer.STATUS_OFFLINE)
 
-        self.assertIsNone(services.process_next_print_job())
+        self.assertIsNone(self.station_print())
         self.job.refresh_from_db()
         self.assertEqual(self.job.job_status, PrintJob.STATUS_QUEUED)
 
     def test_job_cannot_be_finished_twice(self):
-        job = services.process_next_print_job()
+        job = self.station_print()
         with self.assertRaises(services.WorkflowError):
             services.finish_print_job(job, True)
 
-    def test_simulator_command_processes_queue(self):
-        out = StringIO()
-        call_command("run_print_simulator", "--once", "--seconds-per-page", "0", stdout=out)
-        self.assertIn("Processed 1 job(s).", out.getvalue())
-        self.job.refresh_from_db()
-        self.assertEqual(self.job.job_status, PrintJob.STATUS_COMPLETED)
+    def test_printers_print_only_through_a_station(self):
+        # A new printer is offline until its print station connects.
+        self.assertEqual(self.printer.printer_status, Printer.STATUS_OFFLINE)
+        admin = self.make_admin()
+        self.assertEqual(
+            services.add_printer("New", "Hall", admin, "LV", "Riga").printer_status, Printer.STATUS_OFFLINE
+        )
 
-    def test_admin_dashboard_button_processes_next_job(self):
-        self.make_admin()
-        self.client.login(username="admin", password="Str0ng-test-pass!")
-
-        response = self.client.post(reverse("admin_process_print_job"), {"simulate_failure": "1"})
-        self.assertRedirects(response, reverse("admin_dashboard"))
-        self.job.refresh_from_db()
-        self.assertEqual(self.job.job_status, PrintJob.STATUS_FAILED)
+        # There is no button or command that prints without a station.
+        self.client.force_login(admin)
+        page = self.client.get(reverse("admin_dashboard")).content.decode()
+        self.assertNotIn("Print next job", page)
+        response = self.client.post(f"/admin-printers/{self.printer.pk}/status/", {"printer_status": "AVAILABLE"})
+        self.assertEqual(response.status_code, 404)
+        self.printer.refresh_from_db()
+        self.assertEqual(self.printer.printer_status, Printer.STATUS_OFFLINE)
 
 
 class RetentionTests(ChapifyTestCase):
@@ -123,7 +118,7 @@ class RetentionTests(ChapifyTestCase):
     def test_failed_job_file_is_removed_after_retention_period(self):
         Printer.objects.create(printer_name="P", location="L")
         failed = self.make_paid_request(self.user)
-        services.process_next_print_job(force_failure=True)
+        self.station_print(success=False)
 
         services.cleanup_documents(older_than_hours=24)
         failed.refresh_from_db()

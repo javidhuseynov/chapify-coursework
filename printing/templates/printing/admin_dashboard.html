@@ -25,11 +25,6 @@
     <section class="sheet sheet-flush">
       <div class="sheet-head">
         <h2>Print queue</h2>
-        <form method="post" action="{% url 'admin_process_print_job' %}" class="btn-row">
-          {% csrf_token %}
-          <label class="small muted"><input type="checkbox" name="simulate_failure" value="1"> Simulate a printer fault</label>
-          <button type="submit" class="btn btn-primary btn-sm">Print next job</button>
-        </form>
       </div>
       {% if active_jobs %}
       <div class="table-wrap">
@@ -53,7 +48,7 @@
       {% else %}
       <div class="empty"><h3>The queue is empty</h3><p>Paid requests appear here until they are printed.</p></div>
       {% endif %}
-      <p class="small subtle sheet-body">Jobs can also be processed continuously with <code>python manage.py run_print_simulator</code>.</p>
+      <p class="small subtle sheet-body">Jobs are printed by the print station of each printer. A printer whose station is not running is offline, and its jobs wait here.</p>
     </section>
 
     <section class="sheet sheet-flush section">

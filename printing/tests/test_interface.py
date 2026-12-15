@@ -87,7 +87,7 @@ class UserPagesTests(ChapifyTestCase):
         self.assertContains(page, "Payment confirmed")
         self.assertContains(page, "Added to the print queue")
 
-        services.process_next_print_job()
+        self.station_print()
         page = self.client.get(reverse("request_status", args=[paid.id]))
         self.assertContains(page, "Printed")
 

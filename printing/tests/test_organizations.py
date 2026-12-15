@@ -47,6 +47,12 @@ class OrganizationTestCase(ChapifyTestCase):
         self.public = Printer.objects.filter(organization__isnull=True).order_by("id").first()
         self.vu_printer = services.add_printer("VU Library", "Library", self.admin, "LT", "Kaunas", self.vu)
         self.ut_printer = services.add_printer("UT Library", "Library", self.admin, "EE", "Tartu", self.ut)
+        # As if their print stations were running (new printers are offline until then).
+        Printer.objects.filter(pk__in=[self.vu_printer.pk, self.ut_printer.pk]).update(
+            printer_status=Printer.STATUS_AVAILABLE
+        )
+        self.vu_printer.refresh_from_db()
+        self.ut_printer.refresh_from_db()
 
     def member(self, username="vu_student", email="vu_student@stud.vu.lt", organization=None):
         user = User.objects.create_user(username, email, PASSWORD)
@@ -235,12 +241,12 @@ class JobRoutingTests(OrganizationTestCase):
     def test_job_waits_for_an_offline_chosen_printer(self):
         Printer.objects.filter(pk=self.vu_printer.pk).update(printer_status=Printer.STATUS_OFFLINE)
         job = self.paid(self.member(), printer=self.vu_printer)
-        self.assertIsNone(services.process_next_print_job())  # the simulator does not move it elsewhere
+        self.assertIsNone(self.station_print())  # no other printer takes it
         job.refresh_from_db()
         self.assertEqual((job.job_status, job.printer), (PrintJob.STATUS_QUEUED, self.vu_printer))
 
         Printer.objects.filter(pk=self.vu_printer.pk).update(printer_status=Printer.STATUS_AVAILABLE)
-        self.assertEqual(services.process_next_print_job().pk, job.pk)
+        self.assertEqual(self.station_print().pk, job.pk)
 
     def test_organisation_printer_does_not_take_other_peoples_unassigned_jobs(self):
         Printer.objects.filter(organization__isnull=True).update(printer_status=Printer.STATUS_OFFLINE)
@@ -248,15 +254,15 @@ class JobRoutingTests(OrganizationTestCase):
         self.assertIsNone(job.printer)
 
         self.assertIsNone(services.start_next_print_job(self.station(self.vu_printer, "c" * 64)))
-        self.assertIsNone(services.process_next_print_job())
+        self.assertIsNone(self.station_print())
 
         member_job = self.paid(self.member())
         self.assertEqual(member_job.printer, self.vu_printer)
         self.assertEqual(services.start_next_print_job(self.vu_printer).pk, member_job.pk)
 
-    def test_simulator_prints_at_the_chosen_printer(self):
+    def test_station_prints_at_the_chosen_printer(self):
         job = self.paid(self.member(), printer=self.vu_printer)
-        processed = services.process_next_print_job()
+        processed = self.station_print()
         self.assertEqual((processed.pk, processed.printer), (job.pk, self.vu_printer))
 
 

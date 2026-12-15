@@ -13,7 +13,6 @@ leaves no half-finished state behind.
 """
 
 import os
-import random
 import uuid
 from dataclasses import dataclass
 from typing import NoReturn
@@ -628,15 +627,13 @@ def _queue_print_job(print_request):
     return job
 
 
-def _claimable_jobs(printer=None):
-    """Queued jobs a printer may take, oldest first.
+def _claimable_jobs(printer):
+    """Queued jobs the print station of ``printer`` may take, oldest first.
 
     A job whose request names a printer (the user's choice) is taken only by
     that printer. Other jobs may be taken by any printer their owner may use:
     unassigned jobs, jobs assigned to this printer, or jobs assigned to a
-    printer that is not available. The built-in simulator (printer=None) may
-    also take jobs assigned to any available printer without a print station,
-    but never a job waiting for an available print station.
+    printer that is not available.
     """
     # Only jobs of paid requests are ever printed.
     queued = PrintJob.objects.filter(
@@ -645,76 +642,33 @@ def _claimable_jobs(printer=None):
     )
     not_available = Q(printer__isnull=False) & ~Q(printer__printer_status=Printer.STATUS_AVAILABLE)
     unchosen = Q(print_request__printer__isnull=True)
+    free = unchosen & (Q(printer__isnull=True) | Q(printer=printer) | not_available)
 
-    if printer is not None:
-        free = unchosen & (Q(printer__isnull=True) | Q(printer=printer) | not_available)
+    if printer.organization_id is not None:
+        # An organisation's printer prints only for its members.
+        free &= Q(
+            print_request__user__profile__organization_id=printer.organization_id,
+            print_request__user__profile__organization__is_active=True,
+        )
 
-        if printer.organization_id is not None:
-            # An organisation's printer prints only for its members.
-            free &= Q(
-                print_request__user__profile__organization_id=printer.organization_id,
-                print_request__user__profile__organization__is_active=True,
-            )
-
-        scope = Q(print_request__printer=printer) | free
-    else:
-        scope = Q(
-            print_request__printer__station_key_hash="",
-            print_request__printer__printer_status=Printer.STATUS_AVAILABLE,
-        ) | (unchosen & (
-            Q(printer__isnull=True)
-            | Q(printer__station_key_hash="", printer__printer_status=Printer.STATUS_AVAILABLE)
-            | not_available
-        ))
-
+    scope = Q(print_request__printer=printer) | free
     return queued.filter(scope).select_related("printer", "print_request").order_by("created_at", "id")
 
 
-def _simulator_pick(candidates=25):
-    """The oldest job the built-in simulator can print, and the printer for it."""
-    for job in _claimable_jobs(None).select_related("print_request__printer", "print_request__user")[:candidates]:
-        chosen = job.print_request.printer
+def start_next_print_job(printer):
+    """Take the oldest job the printer's print station may print and mark it IN_PROGRESS.
 
-        if chosen is not None:
-            return job, chosen
-
-        printer = job.printer
-
-        if printer is None or printer.has_station or printer.printer_status != Printer.STATUS_AVAILABLE:
-            printer = (
-                Printer.objects
-                .filter(printer_status=Printer.STATUS_AVAILABLE, station_key_hash="")
-                .filter(usable_printers_q(user_organization(job.print_request.user)))
-                .order_by("id")
-                .first()
-            )
-
-        if printer is not None:
-            return job, printer
-
-    return None, None
-
-
-def start_next_print_job(printer=None):
-    """Take the oldest claimable job and mark it IN_PROGRESS.
-
-    ``printer`` is the print station asking for work; when None, the built-in
-    simulator picks an available printer that has no print station.
-    Returns the job, or None when nothing can be started (empty queue or no
-    available printer).
+    Printing is always done by a print station (the separate print_station
+    application). Returns the job, or None when nothing can be started.
     """
     with transaction.atomic():
-        if printer is not None:
-            printer = Printer.objects.get(pk=printer.pk)
-            if printer.printer_status != Printer.STATUS_AVAILABLE:
-                return None
+        printer = Printer.objects.get(pk=printer.pk)
+        if printer.printer_status != Printer.STATUS_AVAILABLE:
+            return None
 
-        if printer is not None:
-            job = _claimable_jobs(printer).first()
-        else:
-            job, printer = _simulator_pick()
+        job = _claimable_jobs(printer).first()
 
-        if job is None or printer is None:
+        if job is None:
             return None
 
         claimed_printer = Printer.objects.filter(
@@ -1061,40 +1015,11 @@ def set_role(target_user, new_role, actor):
     return profile
 
 
-MANUAL_PRINTER_STATUSES = (Printer.STATUS_AVAILABLE, Printer.STATUS_OFFLINE, Printer.STATUS_ERROR)
-
-
-def set_printer_status(printer, new_status, actor):
-    if new_status not in MANUAL_PRINTER_STATUSES:
-        raise WorkflowError("A printer can only be set to Available, Offline or Error.")
-
-    if printer.has_station:
-        raise WorkflowError(
-            f"The status of {printer.printer_name} is reported by its print station; "
-            "change it in the print station application."
-        )
-
-    with transaction.atomic():
-        old_status = printer.printer_status
-        updated = Printer.objects.filter(pk=printer.pk).exclude(
-            printer_status=Printer.STATUS_BUSY
-        ).update(printer_status=new_status)
-
-        if not updated:
-            raise WorkflowError(f"{printer.printer_name} is printing a job right now; try again in a moment.")
-
-        audit(
-            AuditLog.EVENT_ADMIN_ACTION,
-            f"Administrator {actor.username} changed printer {printer.printer_name}: {old_status} -> {new_status}.",
-            user=actor,
-        )
-
-    printer.refresh_from_db()
-    return printer
-
-
 def add_printer(printer_name, location, actor, country=None, city="", organization=None):
-    """Add a printer. Without an organisation it is public (usable by every customer)."""
+    """Add a printer. Without an organisation it is public (usable by every customer).
+
+    A new printer is offline until a print station connects to it.
+    """
     from .models import COUNTRY_CHOICES, COUNTRY_LITHUANIA
 
     printer_name = printer_name.strip()
@@ -1114,6 +1039,7 @@ def add_printer(printer_name, location, actor, country=None, city="", organizati
         country=country,
         city=city[:100],
         organization=organization,
+        printer_status=Printer.STATUS_OFFLINE,
     )
     owner = f"for {organization.name}" if organization else "public"
     audit(
@@ -1135,29 +1061,6 @@ def set_printer_owner(printer, organization, actor):
         f"Administrator {actor.username}: printer {printer.printer_name} {owner}.",
         user=actor,
     )
-
-
-def process_next_print_job(fail_rate=0.0, force_failure=False, rng=None, actor=None):
-    """Simulated print server step: start the next job and finish it.
-
-    The job fails when ``force_failure`` is set, when the document file is
-    missing, or randomly with probability ``fail_rate`` (0.0 - 1.0).
-    Returns the finished job, or None if nothing could be processed.
-    """
-    job = start_next_print_job()
-
-    if job is None:
-        return None
-
-    rng = rng or random.Random()
-
-    if not job.print_request.document.has_file():
-        return finish_print_job(job, False, "Document file is missing.", actor=actor)
-
-    if force_failure or (fail_rate > 0 and rng.random() < fail_rate):
-        return finish_print_job(job, False, "Simulated printer error.", actor=actor)
-
-    return finish_print_job(job, True, actor=actor)
 
 
 # ---------------------------------------------------------------------------

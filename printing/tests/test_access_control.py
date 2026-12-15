@@ -91,7 +91,6 @@ class AdministratorAccessTests(ChapifyTestCase):
 
         for name in ADMIN_PAGES:
             self.assertEqual(self.client.get(reverse(name)).status_code, 403, name)
-        self.assertEqual(self.client.post(reverse("admin_process_print_job")).status_code, 403)
 
         for url in ADMIN_API:
             self.assertEqual(self.client.get(url).status_code, 403, url)

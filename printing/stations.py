@@ -65,7 +65,7 @@ def issue_station_key(printer, actor):
 
 
 def disconnect_station(printer, actor):
-    """Remove the station key: the printer goes back to the built-in simulator."""
+    """Remove the station key: the printer is offline until a station connects again."""
     with transaction.atomic():
         printer = Printer.objects.select_for_update().get(pk=printer.pk)
 
@@ -84,7 +84,7 @@ def disconnect_station(printer, actor):
         audit(
             AuditLog.EVENT_PRINT_STATION,
             f"{_who(actor)} disconnected the print station of {printer.printer_name}. "
-            "The printer is offline; set it to Available to use the built-in simulator.",
+            "The printer is offline until a print station connects again.",
             user=actor,
         )
 
