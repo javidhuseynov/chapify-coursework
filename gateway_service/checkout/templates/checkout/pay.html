@@ -1,6 +1,9 @@
 {% extends "checkout/base.html" %}
+{% load static %}
 
 {% block title %}Pay {{ session.amount }} {{ session.currency }}{% endblock %}
+
+{% block scripts %}<script src="{% static 'checkout/card.js' %}" defer></script>{% endblock %}
 
 {% block content %}
 <p class="merchant">Pay {{ merchant }}</p>

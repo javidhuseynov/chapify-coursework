@@ -6,6 +6,7 @@
   <title>{% block title %}Chapify Pay{% endblock %} – Chapify Pay</title>
   <link rel="icon" href="{% static 'checkout/icon.svg' %}" type="image/svg+xml">
   <link rel="stylesheet" href="{% static 'checkout/gateway.css' %}">
+  {% block scripts %}{% endblock %}
 </head>
 <body>
   <main class="checkout{% block width %}{% endblock %}">
