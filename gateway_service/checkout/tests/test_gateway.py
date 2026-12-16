@@ -199,6 +199,15 @@ class CheckoutPageTests(GatewayTestCase):
             self.assertEqual(self.pay(self.session_id, **overrides).status_code, 400, overrides)
         self.assertFalse(Payment.objects.exists())
 
+    def test_expiry_works_with_or_without_the_slash(self):
+        for bad in ("1/40", "12-40", "124", "12/4"):
+            self.assertEqual(self.pay(self.session_id, expiry=bad).status_code, 400, bad)
+        page = self.client.get(f"/pay/{self.session_id}/").content.decode()
+        self.assertIn("checkout/card.js", page)  # adds the slash while typing
+        self.assertIn('inputmode="numeric"', page)
+        self.assertEqual(self.pay(self.session_id, expiry="1240").status_code, 302)
+        self.assertEqual(Payment.objects.count(), 1)
+
     def test_session_can_be_paid_only_once(self):
         self.pay(self.session_id)
         response = self.pay(self.session_id, number="5555555555554444")

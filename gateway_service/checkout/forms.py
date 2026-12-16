@@ -21,7 +21,8 @@ class CardForm(forms.Form):
         widget=NoEchoTextInput(attrs={"autocomplete": "cc-number", "inputmode": "numeric", "placeholder": "4242 4242 4242 4242"}),
     )
     expiry = forms.CharField(label="Expiry (MM/YY)", max_length=5,
-                             widget=forms.TextInput(attrs={"autocomplete": "cc-exp", "placeholder": "MM/YY"}))
+                             widget=forms.TextInput(attrs={"autocomplete": "cc-exp", "inputmode": "numeric",
+                                                           "placeholder": "MM/YY"}))
     cvc = forms.CharField(label="Security code", max_length=4,
                           widget=NoEchoTextInput(attrs={"autocomplete": "cc-csc", "inputmode": "numeric", "placeholder": "123"}))
 
@@ -34,7 +35,8 @@ class CardForm(forms.Form):
         return number
 
     def clean_expiry(self):
-        match = re.fullmatch(r"(\d{2})\s*/\s*(\d{2})", self.cleaned_data["expiry"].strip())
+        # "12/40" or "1240": the page adds the slash while typing, but works without it too.
+        match = re.fullmatch(r"(\d{2})\s*/?\s*(\d{2})", self.cleaned_data["expiry"].strip())
         if not match or not 1 <= int(match.group(1)) <= 12:
             raise forms.ValidationError("Enter the expiry date as MM/YY.")
         month, year = int(match.group(1)), 2000 + int(match.group(2))
