@@ -687,6 +687,7 @@ def payment(request, request_id):
         {
             "print_request": print_request,
             "last_payment": print_request.latest_payment(),
+            "printer_problem": services.request_printer_problem(print_request),
         },
     )
 

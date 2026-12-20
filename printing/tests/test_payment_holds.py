@@ -313,3 +313,99 @@ class GatewayAdapterHoldTests(ChapifyTestCase):
         with mock.patch.object(payment_gateways, "http_request", return_value=(200, {"status": "canceled"})) as http:
             gateway.release(self.payment)
         self.assertTrue(http.call_args.args[1].endswith("/pi_test_9/cancel"))
+
+
+class PrinterReadinessTests(HoldTestMixin, StationTestMixin, ChapifyTestCase):
+    """No payment (and no new request) for a printer that cannot print the job now."""
+
+    def setUp(self):
+        self.admin = self.make_admin()
+        self.user = self.make_user()
+        Printer.objects.all().delete()
+        self.printer = Printer.objects.create(is_on=True, printer_name="Library Printer", location="Library")
+        self.key = self.connect_station()
+        self.heartbeat(self.key)
+        self.printer.refresh_from_db()
+
+    def jam(self):
+        self.heartbeat(self.key, status="ERROR", message="Paper jam: remove the jammed paper")
+        self.printer.refresh_from_db()
+
+    def new_request(self, **options):
+        document = self.make_document(self.user, pages=10)
+        return services.create_print_request(
+            self.user, document, default_options(printer=self.printer, copies=1, color_mode="BW", **options)
+        )
+
+    def test_station_message_is_stored_and_cleared(self):
+        self.jam()
+        self.assertEqual(self.printer.status_message, "Paper jam: remove the jammed paper")
+        self.heartbeat(self.key)
+        self.printer.refresh_from_db()
+        self.assertEqual(self.printer.status_message, "")
+
+    def test_jammed_printer_cannot_get_new_requests(self):
+        self.jam()
+        with self.assertRaisesMessage(services.WorkflowError, "Library Printer reports paper jam: remove the jammed paper."):
+            self.new_request()
+
+    def test_request_cannot_be_paid_while_the_printer_is_jammed(self):
+        print_request = self.new_request()
+        self.jam()
+        with self.assertRaisesMessage(services.WorkflowError, "You can pay when it is ready again"):
+            services.initiate_payment(print_request, self.user)
+        self.assertFalse(PaymentTransaction.objects.exists())
+
+        self.client.login(username="alice", password=PASSWORD)
+        page = self.client.get(reverse("payment", args=[print_request.id]))
+        self.assertContains(page, "reports paper jam")
+        self.assertContains(page, "disabled>Pay")
+        response = self.client.post(reverse("payment", args=[print_request.id]))
+        self.assertRedirects(response, reverse("payment", args=[print_request.id]), fetch_redirect_response=False)
+        self.assertFalse(PaymentTransaction.objects.exists())
+
+        token = self.api_token_for("alice")
+        api = self.client.post(f"/api/requests/{print_request.id}/payment/", HTTP_AUTHORIZATION=f"Token {token}")
+        self.assertEqual(api.status_code, 409)
+
+        self.heartbeat(self.key)  # jam cleared
+        self.assertEqual(services.initiate_payment(print_request, self.user).payment_status, "INITIATED")
+
+    def test_reported_error_counts_even_while_the_job_result_freed_the_printer(self):
+        print_request = self.new_request()
+        Printer.objects.filter(pk=self.printer.pk).update(
+            printer_status=Printer.STATUS_AVAILABLE, reported_status=Printer.STATUS_ERROR, status_message="Paper jam"
+        )
+        with self.assertRaises(services.WorkflowError):
+            services.initiate_payment(print_request, self.user)
+
+    def test_offline_printer_and_too_little_paper(self):
+        print_request = self.new_request()
+        self.heartbeat(self.key, paper_sheets=4)
+        with self.assertRaisesMessage(services.WorkflowError, "has 4 sheet(s) of paper left; this job needs 10"):
+            services.initiate_payment(print_request, self.user)
+        with self.assertRaisesMessage(services.WorkflowError, "needs 10"):
+            self.new_request()
+        with self.assertRaisesMessage(services.WorkflowError, "needs 5"):
+            self.new_request(duplex_mode="DOUBLE_SIDED")
+        self.heartbeat(self.key, paper_sheets=5)
+        self.new_request(duplex_mode="DOUBLE_SIDED")  # exactly enough
+
+        self.heartbeat(self.key, status="OFFLINE")
+        with self.assertRaisesMessage(services.WorkflowError, "is offline at the moment"):
+            services.initiate_payment(print_request, self.user)
+
+    def test_remaining_pages_wait_for_the_printer_to_be_fixed(self):
+        print_request = self.new_request()
+        self.pay_with_hold(print_request, self.user)
+        with captured("0.30"):
+            self.run_job(False, pages_printed=3)
+        self.jam()
+
+        # The remainder is created (so the user sees it), but it cannot be paid yet.
+        remainder = services.create_remainder_request(print_request, self.user)
+        with self.assertRaisesMessage(services.WorkflowError, "reports paper jam"):
+            services.initiate_payment(remainder, self.user)
+
+        self.heartbeat(self.key)
+        services.initiate_payment(remainder, self.user)

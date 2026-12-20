@@ -241,8 +241,9 @@ class JobRoutingTests(OrganizationTestCase):
         self.assertEqual(services.start_next_print_job(vu_station).pk, job.pk)
 
     def test_job_waits_for_an_offline_chosen_printer(self):
-        Printer.objects.filter(pk=self.vu_printer.pk).update(printer_status=Printer.STATUS_OFFLINE)
         job = self.paid(self.member(), printer=self.vu_printer)
+        # The printer went offline after the payment (an offline printer cannot be paid for).
+        Printer.objects.filter(pk=self.vu_printer.pk).update(printer_status=Printer.STATUS_OFFLINE)
         self.assertIsNone(self.station_print())  # no other printer takes it
         job.refresh_from_db()
         self.assertEqual((job.job_status, job.printer), (PrintJob.STATUS_QUEUED, self.vu_printer))

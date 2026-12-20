@@ -193,8 +193,9 @@ demo the code is printed in the *Chapify - port 8000* window (and saved in `outb
    `python -m print_station`), print a request, and open it as the user. It says, for example,
    *8 of 10 pages were printed*: only those 8 pages are charged and the rest of the reserved amount
    is released. **Print the remaining 2 pages** creates a new request for exactly those pages
-   (continuing where the printer stopped) and goes to its payment. *Clear jam* lets the station
-   print again.
+   (continuing where the printer stopped). It cannot be paid while the printer still reports the
+   jam: the payment page says why and the Pay button is disabled. *Clear jam* lets the station
+   print again, and the payment is possible within a few seconds.
 10. **Audit log** in Chapify shows every step (login codes, payment charged or released); the
    gateway's dashboard (http://127.0.0.1:8001/dashboard/) shows the hold, the captured amount and
    the webhook delivery.

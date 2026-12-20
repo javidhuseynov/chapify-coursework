@@ -228,8 +228,52 @@ def check_options(document, options):
         raise WorkflowError(str(error)) from None
 
 
-def check_printer(user, document, options):
-    """The printer for the printed copies, after checking that the user may use it."""
+def sheets_needed(selected_pages, copies, duplex_mode):
+    """Sheets of paper a job needs (the print station counts the same way)."""
+    if duplex_mode == "DOUBLE_SIDED":
+        return -(-selected_pages // 2) * copies
+    return selected_pages * copies
+
+
+def printer_problem(printer, sheets=None):
+    """Why ``printer`` cannot print a job right now (user-facing), or None if it can.
+
+    Uses what its print station last reported: a problem such as a paper jam
+    (ERROR), no connection (OFFLINE), too little paper for this job, or no
+    toner. A printer that is busy with another job is fine: the job waits.
+    """
+    name = printer.printer_name
+    if not printer.is_on:
+        return f"{name} is switched off at the moment."
+    if printer.printer_status == Printer.STATUS_ERROR or printer.reported_status == Printer.STATUS_ERROR:
+        detail = printer.status_message.rstrip(".") if printer.status_message else "a problem"
+        return f"{name} reports {detail[:1].lower() + detail[1:]}."
+    if printer.printer_status == Printer.STATUS_OFFLINE:
+        return f"{name} is offline at the moment."
+    if sheets is not None and printer.paper_sheets is not None and printer.paper_sheets < sheets:
+        return f"{name} has {printer.paper_sheets} sheet(s) of paper left; this job needs {sheets}."
+    if printer.toner_percent is not None and printer.toner_percent <= 0:
+        return f"{name} is out of toner."
+    return None
+
+
+def request_printer_problem(print_request):
+    """printer_problem() for the printer a request will print on (None if nothing to check)."""
+    if not print_request.prints_copies or not print_request.printer_id:
+        return None
+    printer = Printer.objects.get(pk=print_request.printer_id)
+    return printer_problem(
+        printer,
+        sheets_needed(print_request.document_pages, print_request.settings.copies, print_request.settings.duplex_mode),
+    )
+
+
+def check_printer(user, document, options, selected_pages=None, require_ready=True):
+    """The printer for the printed copies, after checking that the user may use it.
+
+    With ``require_ready`` the printer must also be able to print the job now
+    (no jam, connected, enough paper and toner).
+    """
     if options.output == PrintRequest.OUTPUT_DIGITAL:
         return None  # nothing is printed
 
@@ -247,6 +291,15 @@ def check_printer(user, document, options):
     if printer is not None and not printer.is_on:
         raise WorkflowError(f"{printer.printer_name} is switched off at the moment. Choose another printer.")
 
+    if printer is not None and require_ready:
+        printer = Printer.objects.get(pk=printer.pk)  # the station's latest report
+        sheets = (
+            sheets_needed(selected_pages, options.copies, options.duplex_mode) if selected_pages else None
+        )
+        problem = printer_problem(printer, sheets)
+        if problem:
+            raise WorkflowError(f"{problem} Choose another printer or try again later.")
+
     return printer
 
 
@@ -261,14 +314,16 @@ def describe_request(print_request):
     return f"Output: {output}. Pages: {selection}{copies}{scan}, total price: {print_request.total_price} EUR.{printer}"
 
 
-def create_print_request(user, document, options, channel="web"):
+def create_print_request(user, document, options, channel="web", require_ready=True):
+    """``require_ready=False``: create the request even if the printer cannot print now
+    (it cannot be paid until it can, or until the user chooses another printer)."""
     if document.user_id != user.pk:
         raise WorkflowError("Document not found.")
 
     with transaction.atomic():
         ensure_document_can_be_used(document)
         page_range, selected_pages = check_options(document, options)
-        printer = check_printer(user, document, options)
+        printer = check_printer(user, document, options, selected_pages, require_ready=require_ready)
 
         print_settings = PrintSettings.objects.create(
             copies=options.copies,
@@ -308,7 +363,7 @@ def update_print_request(print_request, options, user):
             raise WorkflowError("Only requests that have not been paid can be edited.")
 
         page_range, selected_pages = check_options(print_request.document, options)
-        printer = check_printer(user, print_request.document, options)
+        printer = check_printer(user, print_request.document, options, selected_pages)
 
         print_settings = print_request.settings
         print_settings.copies = options.copies
@@ -373,8 +428,13 @@ def cancel_print_request(print_request, user, reason="cancelled by the user"):
 # Payments
 # ---------------------------------------------------------------------------
 
-def initiate_payment(print_request, user):
-    """Create (or reuse) the payment attempt that the gateway checkout will use."""
+def initiate_payment(print_request, user, require_ready=True):
+    """Create (or reuse) the payment attempt that the gateway checkout will use.
+
+    With ``require_ready`` (always, except for seed_demo's history) the chosen
+    printer must be able to print the job now: no money is taken for a job
+    that would wait at a jammed, offline or empty printer.
+    """
     with transaction.atomic():
         print_request = PrintRequest.objects.select_related("document").get(pk=print_request.pk)
 
@@ -385,6 +445,13 @@ def initiate_payment(print_request, user):
             raise WorkflowError(
                 "The uploaded file is no longer available, so this request cannot be paid. "
                 "Please cancel it and upload the document again."
+            )
+
+        # Do not take money for a job the chosen printer cannot print now.
+        problem = request_printer_problem(print_request) if require_ready else None
+        if problem:
+            raise WorkflowError(
+                f"{problem} You can pay when it is ready again, or change the settings to choose another printer."
             )
 
         if print_request.status == PrintRequest.STATUS_PAYMENT_REJECTED:
@@ -1141,7 +1208,9 @@ def create_remainder_request(print_request, user, channel="web"):
             output=PrintRequest.OUTPUT_PRINT,
             printer=print_request.printer,
         )
-        new_request = create_print_request(user, new_document, options, channel=channel)
+        # Created even while the printer is still jammed: it can be paid once the
+        # printer works again, or the user chooses another printer first.
+        new_request = create_print_request(user, new_document, options, channel=channel, require_ready=False)
         PrintRequest.objects.filter(pk=new_request.pk).update(remainder_of=print_request)
         new_request.remainder_of = print_request
         audit(

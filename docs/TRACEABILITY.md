@@ -74,6 +74,7 @@ Links every functional (FR) and non-functional (NFR) requirement from the thesis
 | Stolen password | Second factor: one-time 6-digit code emailed after the password (web and API), 10 minutes, single use, HMAC stored, 5 attempts, 10 codes per hour | `test_two_factor.*` |
 | Bypassing two-factor through the Django admin | `/admin/login/` redirects to Chapify's two-step login | `test_two_factor.WebLoginTests.test_django_admin_uses_the_chapify_login` |
 | Scan emailed to someone else's address | Emailed only to an address verified by a login code; changing the address removes the verification | `test_payment_holds.DigitalCopyHoldAndEmailTests.test_unverified_address_gets_no_email`, `test_two_factor.WebLoginTests.test_changed_address_is_no_longer_verified` |
+| Paying for a job the printer cannot print | Before a request is created or paid, the chosen printer must be on and connected, with no reported error (e.g. paper jam), enough paper for the job and toner (`services.printer_problem`) | `test_payment_holds.PrinterReadinessTests.*` |
 | Customer charged for pages never printed | Authorisation hold; amount decided once from the pages the station reports, capped at the paid amount; rest released | `test_payment_holds.SettlementTests.*` |
 | Blocked account still in use | `is_active` sync, sessions end, API tokens revoked | `test_admin_management.AccountBlockingTests.*` |
 | Malicious or fake uploads | PDF signature, parser, size and page limits | `test_documents.InspectDocumentTests.*` |

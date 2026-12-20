@@ -148,7 +148,9 @@ The print job shows *Queued*, *In progress*, *Completed* or *Failed* (with the r
 **If the printer stops part-way** (for example a paper jam after 8 of 10 pages), the request page
 says how many pages were printed. You are charged only for those pages; the rest of the reserved
 amount is released. Press **Print the remaining 2 pages** to create a new request for exactly the
-missing pages (it continues where the printer stopped) and pay for them.
+missing pages (it continues where the printer stopped) and pay for them. While the printer still
+reports the problem (or is offline, or has too little paper), the payment page explains it and you
+cannot pay yet; pay once it is fixed, or **Change settings** to choose another printer.
 
 **Scans:** a paid digital copy is emailed to you as a PDF and can also be downloaded from the
 request page for 24 hours.

@@ -143,7 +143,8 @@ class Command(BaseCommand):
             document = services.store_uploaded_document(user, uploaded, page_count=page_count)
             options_ = {"copies": 1, "color_mode": "BW", "paper_format": "A4", "duplex_mode": "ONE_SIDED"}
             options_.update(settings_overrides)
-            return services.create_print_request(user, document, services.PrintOptions(**options_))
+            # Demo history: created while the printers are off (no readiness check).
+            return services.create_print_request(user, document, services.PrintOptions(**options_), require_ready=False)
 
         def printed_earlier(at_printer, success):
             """Demo history: the job as a print station would have printed it.
@@ -159,7 +160,7 @@ class Command(BaseCommand):
             Printer.objects.filter(pk=at_printer.pk).update(printer_status=Printer.STATUS_OFFLINE)
 
         def gateway(print_request, user, status):
-            payment = services.initiate_payment(print_request, user)
+            payment = services.initiate_payment(print_request, user, require_ready=False)
             data = {
                 "reference": str(payment.reference),
                 "amount": str(payment.amount),

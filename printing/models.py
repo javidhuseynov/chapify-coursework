@@ -433,6 +433,8 @@ class Printer(models.Model):
     printer_status = models.CharField(max_length=20, choices=STATUS_CHOICES, default=STATUS_OFFLINE)
     # The last status the station itself reported (used when the printer is switched on).
     reported_status = models.CharField(max_length=20, choices=STATUS_CHOICES, blank=True, default="")
+    # The station's explanation of its last status, e.g. "Paper jam: remove the jammed paper".
+    status_message = models.CharField(max_length=200, blank=True, default="")
 
     # Print station (separate application, see print_station/). Every printer
     # prints through its station, which receives jobs through the printer API.
