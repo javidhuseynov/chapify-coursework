@@ -17,13 +17,17 @@ def new_id(prefix):
 
 class CheckoutSession(models.Model):
     STATUS_OPEN = "open"
+    STATUS_AUTHORIZED = "authorized"
     STATUS_COMPLETE = "complete"
+    STATUS_RELEASED = "released"
     STATUS_FAILED = "failed"
     STATUS_CANCELED = "canceled"
     STATUS_EXPIRED = "expired"
     STATUS_CHOICES = [
         (STATUS_OPEN, "Open"),
+        (STATUS_AUTHORIZED, "Authorised (amount on hold)"),
         (STATUS_COMPLETE, "Complete (paid)"),
+        (STATUS_RELEASED, "Hold released (nothing charged)"),
         (STATUS_FAILED, "Failed (declined)"),
         (STATUS_CANCELED, "Canceled by the payer"),
         (STATUS_EXPIRED, "Expired"),
@@ -38,6 +42,16 @@ class CheckoutSession(models.Model):
     # Optional breakdown shown to the payer: [{"label": "...", "amount": "0.20"}].
     # The amounts add up to ``amount`` (checked when the session is created).
     line_items = models.JSONField(default=list, blank=True)
+    CAPTURE_AUTOMATIC = "automatic"
+    CAPTURE_MANUAL = "manual"
+    CAPTURE_CHOICES = [
+        (CAPTURE_AUTOMATIC, "Charge at once"),
+        (CAPTURE_MANUAL, "Hold, merchant captures later"),
+    ]
+    capture_method = models.CharField(max_length=10, choices=CAPTURE_CHOICES, default=CAPTURE_AUTOMATIC)
+    # Manual capture: the amount actually charged (at most ``amount``).
+    amount_captured = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+    authorization_expires_at = models.DateTimeField(null=True, blank=True)
     success_url = models.URLField(max_length=500)
     cancel_url = models.URLField(max_length=500)
     status = models.CharField(max_length=10, choices=STATUS_CHOICES, default=STATUS_OPEN)
@@ -55,7 +69,20 @@ class CheckoutSession(models.Model):
 
     @property
     def payment_status(self):
-        return {"complete": "paid", "failed": "declined"}.get(self.status, "unpaid")
+        return {
+            self.STATUS_COMPLETE: "paid",
+            self.STATUS_AUTHORIZED: "authorized",
+            self.STATUS_RELEASED: "released",
+            self.STATUS_FAILED: "declined",
+        }.get(self.status, "unpaid")
+
+    @property
+    def amount_released(self):
+        if self.status == self.STATUS_RELEASED:
+            return self.amount
+        if self.status == self.STATUS_COMPLETE and self.amount_captured is not None:
+            return self.amount - self.amount_captured
+        return None
 
     def latest_payment(self):
         return self.payments.order_by("-created_at").first()

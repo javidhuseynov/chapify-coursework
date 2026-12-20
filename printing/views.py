@@ -5,6 +5,7 @@ from decimal import Decimal
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth import get_user_model, login, update_session_auth_hash
+from django.utils.http import url_has_allowed_host_and_scheme
 from django.contrib.auth.forms import PasswordChangeForm
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.views import LoginView, LogoutView
@@ -25,7 +26,18 @@ from urllib.parse import urlencode
 
 from django.urls import reverse
 
-from . import api_tokens, organizations, page_ranges, payments, pricing, request_details, services, stations
+from . import (
+    api_tokens,
+    organizations,
+    page_ranges,
+    payments,
+    pricing,
+    request_details,
+    services,
+    settlement,
+    stations,
+    two_factor,
+)
 from .forms import (
     AddPrinterForm,
     DocumentUploadForm,
@@ -38,6 +50,7 @@ from .models import (
     COUNTRY_CHOICES,
     AuditLog,
     Document,
+    LoginChallenge,
     Organization,
     PaymentTransaction,
     Printer,
@@ -48,7 +61,7 @@ from .models import (
     ScanRequest,
 )
 from . import rate_limits
-from .login_protection import ThrottledAuthenticationForm, client_ip
+from .login_protection import ThrottledAuthenticationForm, client_ip, is_locked, lockout_message
 from .permissions import IsChapifyAdmin, chapify_admin_required, is_chapify_admin
 from .validators import MAX_DOCUMENT_PAGES, MAX_DOCUMENT_SIZE
 from drf_spectacular.types import OpenApiTypes
@@ -425,17 +438,20 @@ def register(request):
                 f"New account registered: {user.username}",
                 user=user,
             )
-            login(request, user)  # LOGIN_SUCCESS is logged by printing.signals
+            # The first login code also confirms that the email address is the user's.
+            if not _start_two_factor(request, user, "django.contrib.auth.backends.ModelBackend"):
+                return redirect("login")
             organization = send_organization_confirmation(request, user)
 
+            messages.success(request, "Your account was created. Enter the code we emailed you to finish.")
             if organization is not None:
                 messages.info(
                     request,
-                    f"Your address belongs to {organization.name}. Open the link we sent to {user.email} "
-                    "to use its printers. Public printers can be used right away.",
+                    f"Your address belongs to {organization.name}. After logging in, open the link we sent "
+                    f"to {user.email} to use its printers. Public printers can be used right away.",
                 )
 
-            return redirect("home")
+            return redirect("login_verify")
 
         if form.bot_suspected:
             services.audit(
@@ -448,10 +464,117 @@ def register(request):
     return render(request, "printing/register.html", {"form": form})
 
 
+TWO_FACTOR_SESSION_KEY = "chapify_two_factor"
+
+
+def _start_two_factor(request, user, backend, next_url=""):
+    """Password accepted: email a login code and remember the pending login.
+
+    The user is NOT logged in yet; the session only holds the challenge id.
+    Returns False (with an error message) if the code could not be sent.
+    """
+    try:
+        challenge = two_factor.send_code(user, LoginChallenge.PURPOSE_WEB, ip=client_ip(request))
+    except two_factor.TwoFactorError as error:
+        messages.error(request, str(error))
+        return False
+
+    request.session.cycle_key()
+    request.session[TWO_FACTOR_SESSION_KEY] = {
+        "challenge": challenge.public_id,
+        "backend": backend,
+        "next": next_url,
+    }
+    return True
+
+
 class ChapifyLoginView(LoginView):
+    """Step 1 of 2: username and password. Step 2 (login_verify) asks for the emailed code."""
+
     template_name = "printing/login.html"
     form_class = ThrottledAuthenticationForm  # locks out after repeated failures
     redirect_authenticated_user = True
+
+    def form_valid(self, form):
+        user = form.get_user()
+        next_url = self.get_redirect_url()
+        if not _start_two_factor(self.request, user, user.backend, next_url):
+            return self.form_invalid(form)
+        return redirect("login_verify")
+
+
+def _pending_two_factor(request):
+    pending = request.session.get(TWO_FACTOR_SESSION_KEY) or {}
+    challenge = two_factor.open_challenge(pending.get("challenge"), LoginChallenge.PURPOSE_WEB)
+    return pending, challenge
+
+
+def login_verify(request):
+    """Step 2 of 2: the 6-digit code from the email."""
+    if request.user.is_authenticated:
+        return redirect("home")
+
+    pending, challenge = _pending_two_factor(request)
+    if challenge is None:
+        messages.error(request, "Please log in first.")
+        return redirect("login")
+
+    error = None
+    if request.method == "POST":
+        ip = client_ip(request)
+        if is_locked(challenge.user.username, ip):
+            request.session.pop(TWO_FACTOR_SESSION_KEY, None)
+            messages.error(request, lockout_message())
+            return redirect("login")
+        try:
+            user = two_factor.check_code(challenge, request.POST.get("code", ""), ip=ip)
+        except two_factor.TwoFactorError as problem:
+            challenge.refresh_from_db()
+            if challenge.used_at or challenge.cancelled_at or challenge.expires_at <= timezone.now() or (
+                challenge.failed_attempts >= settings.LOGIN_CODE_MAX_ATTEMPTS
+            ):
+                request.session.pop(TWO_FACTOR_SESSION_KEY, None)
+                messages.error(request, str(problem))
+                return redirect("login")
+            error = str(problem)
+        else:
+            request.session.pop(TWO_FACTOR_SESSION_KEY, None)
+            login(request, user, backend=pending.get("backend"))  # LOGIN_SUCCESS is logged by printing.signals
+            next_url = pending.get("next") or ""
+            if next_url and url_has_allowed_host_and_scheme(
+                next_url, allowed_hosts={request.get_host()}, require_https=request.is_secure()
+            ):
+                return redirect(next_url)
+            return redirect(settings.LOGIN_REDIRECT_URL)
+
+    return render(
+        request,
+        "printing/login_verify.html",
+        {
+            "email": two_factor.mask_email(challenge.email),
+            "minutes": settings.LOGIN_CODE_TTL_MINUTES,
+            "error": error,
+        },
+        status=400 if error else 200,
+    )
+
+
+@require_POST
+def login_resend_code(request):
+    pending, challenge = _pending_two_factor(request)
+    if challenge is None or request.user.is_authenticated:
+        return redirect("login")
+
+    if not _start_two_factor(request, challenge.user, pending.get("backend"), pending.get("next") or ""):
+        return redirect("login_verify")
+    messages.success(request, "We sent you a new code. Earlier codes no longer work.")
+    return redirect("login_verify")
+
+
+def admin_login_redirect(request):
+    """Django's own admin login would skip the emailed code, so it uses Chapify's login."""
+    next_url = request.GET.get("next") or reverse("admin:index")
+    return redirect(f"{reverse('login')}?{urlencode({'next': next_url})}")
 
 
 class ChapifyLogoutView(LogoutView):
@@ -641,6 +764,16 @@ def request_status(request, request_id):
     print_request = get_user_print_request_or_404(request, request_id)
     payment_attempts = list(print_request.payments.order_by("payment_date", "id"))
     print_job = PrintJob.objects.filter(print_request=print_request).select_related("printer").first()
+    confirmed = settlement.confirmed_payment(print_request)
+    counts = services.remaining_pages(print_request)
+    remainder = services.remainder_request(print_request)
+    can_print_rest = (
+        remainder is None and counts is not None and counts[1] > 0 and settlement.is_partial(print_request)
+        and print_request.document.has_file()
+    )
+    rest_price = None
+    if can_print_rest:
+        rest_price = settlement.price_of_pages(print_request, counts[1])
 
     return render(
         request,
@@ -649,6 +782,13 @@ def request_status(request, request_id):
             "print_request": print_request,
             "payment_transaction": payment_attempts[-1] if payment_attempts else None,
             "payment_attempts": payment_attempts,
+            "money_summary": settlement.describe(confirmed),
+            "pages_printed": counts[0] if counts else None,
+            "pages_left": counts[1] if counts else None,
+            "can_print_rest": can_print_rest,
+            "rest_price": rest_price,
+            "remainder": remainder,
+            "remainder_of": print_request.remainder_of,
             "print_job": print_job,
             "timeline": build_timeline(print_request, payment_attempts, print_job),
             "status_explanation": status_explanation(print_request),
@@ -665,9 +805,25 @@ STATUS_EXPLANATIONS = {
     PrintRequest.STATUS_PAYMENT_REJECTED: "The payment was declined. You can try again or change the settings.",
     PrintRequest.STATUS_PAYMENT_CONFIRMED: "Paid. Your document is in the print queue.",
     PrintRequest.STATUS_COMPLETED: "Printed. Collect your pages from the printer shown below.",
-    PrintRequest.STATUS_FAILED: "The printer had a problem. Staff can send your job to the printer again.",
+    PrintRequest.STATUS_FAILED: "The printer had a problem. You pay only for the pages that were printed.",
     PrintRequest.STATUS_CANCELLED: "This request was cancelled and the file has been deleted.",
 }
+
+
+@login_required
+@require_POST
+def print_remaining_pages(request, request_id):
+    """After a jam: a new request for the pages that were not printed, then its payment."""
+    print_request = get_user_print_request_or_404(request, request_id)
+    try:
+        new_request = services.create_remainder_request(print_request, request.user)
+    except services.WorkflowError as error:
+        messages.error(request, str(error))
+        return redirect("request_status", request_id=print_request.id)
+
+    if new_request.is_open:
+        return redirect("payment", request_id=new_request.id)
+    return redirect("request_status", request_id=new_request.id)
 
 
 def status_explanation(print_request):
@@ -1610,6 +1766,30 @@ def api_cancel_print_request(request, request_id):
 
     print_request.refresh_from_db()
     return Response(PrintRequestSerializer(print_request).data)
+
+
+@extend_schema(
+    tags=["Print requests"],
+    summary="Print the pages a failed request did not print",
+    description=(
+        "After a paper jam the customer is charged only for the printed pages. This creates a new "
+        "request (one copy, same settings and printer) for exactly the remaining pages, to be paid "
+        "like any request. Calling it again returns the same new request."
+    ),
+    request=None,
+    responses={201: PrintRequestSerializer, 404: OpenApiResponse(ErrorSerializer), 409: OpenApiResponse(ErrorSerializer)},
+)
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def api_print_remaining_pages(request, request_id):
+    print_request = get_user_print_request_or_404(request, request_id)
+
+    try:
+        new_request = services.create_remainder_request(print_request, request.user, channel="api")
+    except services.WorkflowError as error:
+        return Response({"detail": str(error)}, status=409)
+
+    return Response(PrintRequestSerializer(new_request).data, status=201)
 
 
 @extend_schema(

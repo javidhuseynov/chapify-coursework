@@ -168,7 +168,7 @@ class Station:
                 self.client.complete(job["id"])
                 self.log(f"Job #{job['id']} printed: {outcome.sides_printed} side(s) on {outcome.sheets_used} sheet(s).")
             else:
-                self.client.fail(job["id"], outcome.reason)
+                self.client.fail(job["id"], outcome.reason, outcome.sides_printed)
                 self.log(f"Job #{job['id']} failed: {outcome.reason}.")
         except ConnectionProblem as error:
             # Chapify's watchdog fails the job if the station stays away.

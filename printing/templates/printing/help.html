@@ -45,14 +45,18 @@
     <dd>Yes. After you choose a PDF, your browser shows it on the upload page. Nothing is uploaded until you press Continue.</dd>
     <dt>How do I scan a paper document?</dt>
     <dd>Open Scan a paper document, choose the printer you are at and put your pages on its scanner. Start the scan on the printer's screen; the scanned pages then appear in Chapify. Only printers with a scanner (a connected print station) are listed. A scan that is not done within {{ scan_wait_minutes }} minutes is cancelled.</dd>
-    <dt>How long can I download my digital copy?</dt>
-    <dd>For {{ retention_hours }} hours after scanning. After that the scanned file is deleted.</dd>
+    <dt>How do I get my digital copy?</dt>
+    <dd>It is emailed to you as a PDF as soon as the payment is confirmed, and you can download it from the request page for {{ retention_hours }} hours after scanning. After that the scanned file is deleted.</dd>
     <dt>When does printing start?</dt>
     <dd>As soon as the payment provider confirms your payment, your job joins the print queue. Follow it on the request page.</dd>
+    <dt>When is my card charged?</dt>
+    <dd>When you pay, the amount is only reserved on your card. It is charged when your request is finished, and only for what you received: if the printer stops part-way, you pay only for the printed pages and the rest is released.</dd>
     <dt>My payment was declined. What now?</dt>
     <dd>Open the request and choose Try payment again, or change the settings first. Nothing is charged for a declined payment.</dd>
     <dt>My print job failed.</dt>
-    <dd>Staff are notified on their dashboard and can send the job to the printer again. Your file is kept for {{ retention_hours }} hours for this.</dd>
+    <dd>You pay only for the pages that came out of the printer. Open the request and choose Print the remaining pages: a new request for just those pages is created, continuing where the printer stopped. Your file is kept for {{ retention_hours }} hours for this.</dd>
+    <dt>Why do I need a code to log in?</dt>
+    <dd>After your password we email you a 6-digit code (two-step login). Someone who only knows your password cannot log in. The code works once, for 10 minutes; ask for a new one on the code page if it does not arrive.</dd>
     <dt>I can't log in any more.</dt>
     <dd>After {{ login_limit }} wrong passwords, logging in from your computer is paused for {{ lockout_minutes }} minutes. If your account was blocked, contact the library desk.</dd>
   </dl>

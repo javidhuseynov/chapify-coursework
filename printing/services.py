@@ -37,6 +37,8 @@ from .models import (
 )
 from .organizations import can_use_printer, printers_for, usable_printers_q, user_organization
 from .page_ranges import PageRangeError, describe_page_range, normalise_page_range
+# A remainder PDF (pages left after a jam) is a normal document with the upload page limit.
+from .validators import MAX_DOCUMENT_PAGES as MAX_REMAINDER_PAGES
 
 
 class WorkflowError(Exception):
@@ -506,6 +508,21 @@ def apply_payment_notification(data):
             print_request,
         )
 
+    now = timezone.now()
+    if final_status != PaymentTransaction.STATUS_CONFIRMED:
+        money = {}
+    elif data.get("held"):
+        # Authorisation hold: the amount is reserved; printing/settlement.py
+        # charges what was delivered when the request is finished.
+        money = {"settlement": PaymentTransaction.SETTLEMENT_HELD}
+    else:
+        money = {
+            "settlement": PaymentTransaction.SETTLEMENT_CAPTURED,
+            "amount_to_capture": payment.amount,
+            "captured_amount": payment.amount,
+            "settled_at": now,
+        }
+
     try:
         with transaction.atomic():
             claimed = PaymentTransaction.objects.filter(
@@ -514,8 +531,9 @@ def apply_payment_notification(data):
             ).update(
                 payment_status=final_status,
                 gateway_reference=gateway_transaction_id,
-                payment_date=timezone.now(),
-                updated_at=timezone.now(),
+                payment_date=now,
+                updated_at=now,
+                **money,
             )
 
             if not claimed:
@@ -531,7 +549,8 @@ def apply_payment_notification(data):
                     AuditLog.EVENT_PAYMENT_CONFIRMED,
                     (
                         f"Payment {payment.reference} confirmed by the gateway "
-                        f"(gateway transaction {gateway_transaction_id}, {payment.amount} {payment.currency})."
+                        f"(gateway transaction {gateway_transaction_id}, {payment.amount} {payment.currency}"
+                        + (", reserved on the card until the request is finished)." if data.get("held") else ").")
                     ),
                     user=print_request.user,
                     print_request=print_request,
@@ -547,6 +566,12 @@ def apply_payment_notification(data):
                         user=print_request.user,
                         print_request=print_request,
                     )
+                    from . import settlement  # noqa: PLC0415  (settlement imports this module's models only)
+
+                    settlement.decide(payment, payment.amount, "digital copy delivered", user=print_request.user)
+                if print_request.has_digital_copy:
+                    request_id = print_request.pk
+                    transaction.on_commit(lambda: email_digital_copy(PrintRequest.objects.get(pk=request_id)))
                 result = "confirmed"
             else:
                 transition(print_request, PrintRequest.STATUS_PAYMENT_REJECTED)
@@ -698,10 +723,19 @@ def start_next_print_job(printer):
     return job
 
 
-def finish_print_job(job, success, failure_reason="", actor=None):
-    """Complete or fail an IN_PROGRESS job and close its print request."""
+def finish_print_job(job, success, failure_reason="", actor=None, pages_printed=0):
+    """Complete or fail an IN_PROGRESS job and close its print request.
+
+    ``pages_printed`` (failed jobs only): the pages that came out of the
+    printer before the failure, as reported by the print station. Only those
+    are charged (printing/settlement.py); the rest of the hold is released.
+    """
+    from . import settlement  # noqa: PLC0415
+
     with transaction.atomic():
         new_status = PrintJob.STATUS_COMPLETED if success else PrintJob.STATUS_FAILED
+        total_pages = job.print_request.document_pages * job.print_request.settings.copies
+        printed = total_pages if success else min(max(int(pages_printed or 0), 0), max(total_pages - 1, 0))
 
         updated = PrintJob.objects.filter(
             pk=job.pk,
@@ -710,6 +744,7 @@ def finish_print_job(job, success, failure_reason="", actor=None):
             job_status=new_status,
             completed_at=timezone.now(),
             failure_reason="" if success else failure_reason[:255],
+            pages_printed=printed,
         )
 
         if not updated:
@@ -745,11 +780,24 @@ def finish_print_job(job, success, failure_reason="", actor=None):
             AuditLog.EVENT_PRINT_JOB_STATUS_CHANGED,
             (
                 f"Print job #{job.pk} finished: IN_PROGRESS -> {new_status}"
-                + ("." if success else f" ({failure_reason}).")
+                + ("." if success else f" ({failure_reason}); {printed} of {total_pages} page(s) printed.")
             ),
             user=actor,
             print_request=print_request,
         )
+
+        payment = settlement.confirmed_payment(print_request)
+        if payment is not None and print_request.status in (PrintRequest.STATUS_COMPLETED, PrintRequest.STATUS_FAILED):
+            if success:
+                settlement.decide(payment, payment.amount, "all pages printed", user=actor)
+            else:
+                settlement.decide(
+                    payment,
+                    settlement.charge_for_pages(print_request, printed, payment.amount),
+                    f"job failed after {printed} of {total_pages} page(s)",
+                    user=actor,
+                )
+
         if success and not print_request.has_digital_copy:
             _delete_document_file(print_request, actor, "print job completed")
         # A failed job keeps its file so that an administrator can retry it, and
@@ -770,6 +818,14 @@ def retry_print_job(job, actor):
         if not job.print_request.document.has_file():
             raise WorkflowError(
                 f"Print job #{job.pk} cannot be retried: the document file is no longer available."
+            )
+
+        payment = job.print_request.payments.filter(payment_status=PaymentTransaction.STATUS_CONFIRMED).first()
+        if payment is not None and payment.amount_to_capture is not None and payment.amount_to_capture < payment.amount:
+            raise WorkflowError(
+                f"Print job #{job.pk} cannot be retried: the customer was charged only for the "
+                f"{job.pages_printed} printed page(s) and the rest was released. "
+                "They can print the remaining pages from their request page."
             )
 
         updated = PrintJob.objects.filter(pk=job.pk, job_status=PrintJob.STATUS_FAILED).update(
@@ -921,11 +977,7 @@ def digital_copy(print_request, user, channel="web"):
             f"The digital copy is no longer available: files are kept for {settings.DOCUMENT_RETENTION_HOURS} hours."
         )
 
-    with document.file.open("rb") as handle:
-        content = handle.read()
-
-    if print_request.settings.page_range:
-        content = extract_pages(content, print_request.settings.page_range, document.page_count)
+    content = _digital_copy_content(print_request)
 
     via = " through the API" if channel == "api" else ""
     audit(
@@ -935,6 +987,172 @@ def digital_copy(print_request, user, channel="web"):
         print_request=print_request,
     )
     return f"chapify_request_{print_request.pk}.pdf", content
+
+
+def _digital_copy_content(print_request):
+    document = print_request.document
+    with document.file.open("rb") as handle:
+        content = handle.read()
+
+    if print_request.settings.page_range:
+        content = extract_pages(content, print_request.settings.page_range, document.page_count)
+    return content
+
+
+def email_digital_copy(print_request):
+    """Email the paid digital copy of a scan to the owner's VERIFIED address.
+
+    Called once the payment is confirmed. The address is verified by the
+    two-factor login code (printing/two_factor.py), so a scan is never sent to
+    an address the user does not control. Returns True if the email was sent.
+    The copy can still be downloaded from the request page either way.
+    """
+    from django.core.mail import EmailMessage
+
+    from .two_factor import mask_email
+
+    print_request = PrintRequest.objects.select_related("document", "settings", "user__profile").get(pk=print_request.pk)
+    user = print_request.user
+
+    if not print_request.has_digital_copy or print_request.status not in PrintRequest.DIGITAL_COPY_STATUSES:
+        return False
+
+    def note(text):
+        audit(AuditLog.EVENT_DIGITAL_COPY_EMAILED, text, user=user, print_request=print_request)
+
+    if not user.profile.email_is_verified():
+        note(f"Digital copy of request #{print_request.pk} was not emailed: the email address is not verified.")
+        return False
+    if not print_request.document.has_file():
+        note(f"Digital copy of request #{print_request.pk} was not emailed: the file is no longer stored.")
+        return False
+
+    content = _digital_copy_content(print_request)
+    name = f"chapify_request_{print_request.pk}.pdf"
+    pages = print_request.document_pages
+    message = EmailMessage(
+        subject=f"Your scanned document (Chapify request #{print_request.pk})",
+        body=(
+            f"Hello {user.username},\n\n"
+            f"Your scanned document is attached as {name} ({pages} page{'s' if pages != 1 else ''}).\n"
+            f"You can also download it from your request page for the next "
+            f"{settings.DOCUMENT_RETENTION_HOURS} hours.\n\n"
+            "Chapify"
+        ),
+        to=[user.email],
+    )
+    message.attach(name, content, "application/pdf")
+    try:
+        message.send()
+    except Exception as error:  # SMTP problems must not undo a confirmed payment
+        note(f"Digital copy of request #{print_request.pk} could not be emailed ({type(error).__name__}).")
+        return False
+
+    note(
+        f"Digital copy of request #{print_request.pk} emailed to {mask_email(user.email)} "
+        f"({len(content)} bytes)."
+    )
+    return True
+
+
+def remaining_pages(print_request):
+    """(pages printed, pages not printed) of a failed request's job, or None."""
+    job = getattr(print_request, "printjob", None)
+    if job is None or job.job_status != PrintJob.STATUS_FAILED:
+        return None
+    total = print_request.document_pages * print_request.settings.copies
+    return job.pages_printed, max(total - job.pages_printed, 0)
+
+
+def remainder_request(print_request):
+    """The open or finished request that prints what ``print_request`` did not, if any."""
+    return print_request.remainders.exclude(status=PrintRequest.STATUS_CANCELLED).order_by("-id").first()
+
+
+def create_remainder_request(print_request, user, channel="web"):
+    """After a jam: a new request (and payment) for exactly the pages that were not printed.
+
+    The pages are taken in the order the printer prints them (all selected
+    pages of copy 1, then copy 2, ...), so the new PDF continues where the
+    printer stopped. Same colour, paper, sides and printer; one copy.
+    Returns the new request (or the existing one if it was already created).
+    """
+    from django.core.files.base import ContentFile
+
+    from . import settlement
+    from .page_ranges import parse_page_range
+
+    print_request = PrintRequest.objects.select_related("document", "settings", "printer").get(pk=print_request.pk)
+
+    if print_request.user_id != user.pk:
+        raise WorkflowError("Request not found.")
+
+    existing = remainder_request(print_request)
+    if existing is not None:
+        return existing
+
+    counts = remaining_pages(print_request)
+    if print_request.status != PrintRequest.STATUS_FAILED or counts is None or counts[1] == 0:
+        raise WorkflowError("Only a request whose printing stopped part-way has pages left to print.")
+    if not settlement.is_partial(print_request):
+        raise WorkflowError(
+            "This request was charged in full, so an administrator prints it again instead."
+        )
+
+    document = print_request.document
+    if not document.has_file():
+        raise WorkflowError(
+            f"The document is no longer stored (files are kept for {settings.DOCUMENT_RETENTION_HOURS} hours). "
+            "Please upload it again."
+        )
+
+    printed, left = counts
+    if left > MAX_REMAINDER_PAGES:
+        raise WorkflowError(f"{left} pages are left, more than {MAX_REMAINDER_PAGES}. Please upload the document again.")
+
+    selected = parse_page_range(print_request.settings.page_range or "", document.page_count)
+    sequence = [number for _ in range(print_request.settings.copies) for number in selected]
+    order = sequence[printed:]
+
+    import io
+
+    from pypdf import PdfReader, PdfWriter
+
+    with document.file.open("rb") as handle:
+        reader = PdfReader(io.BytesIO(handle.read()), strict=False)
+    if reader.is_encrypted:
+        reader.decrypt("")
+    writer = PdfWriter()
+    for number in order:
+        writer.add_page(reader.pages[number - 1])
+    buffer = io.BytesIO()
+    writer.write(buffer)
+
+    stem = os.path.splitext(document.file_name)[0][:150]
+    upload = ContentFile(buffer.getvalue(), name=f"{stem}_remaining_pages.pdf")
+
+    with transaction.atomic():
+        new_document = store_uploaded_document(user, upload, page_count=len(order), channel=channel)
+        options = PrintOptions(
+            copies=1,
+            color_mode=print_request.settings.color_mode,
+            paper_format=print_request.settings.paper_format,
+            duplex_mode=print_request.settings.duplex_mode,
+            output=PrintRequest.OUTPUT_PRINT,
+            printer=print_request.printer,
+        )
+        new_request = create_print_request(user, new_document, options, channel=channel)
+        PrintRequest.objects.filter(pk=new_request.pk).update(remainder_of=print_request)
+        new_request.remainder_of = print_request
+        audit(
+            AuditLog.EVENT_PRINT_REQUEST_CREATED,
+            f"Request #{new_request.pk} prints the {left} page(s) that request #{print_request.pk} "
+            f"did not print ({printed} were printed before the failure).",
+            user=user,
+            print_request=new_request,
+        )
+
+    return new_request
 
 
 def extract_pages(pdf_content, page_range, page_count):

@@ -16,6 +16,10 @@
 </table>
 {% endif %}
 
+{% if session.capture_method == "manual" %}
+<p class="hold-note">This amount is <strong>reserved</strong> on your card, not charged yet. {{ merchant }} charges only for what it delivers and releases the rest{% if session.line_items %} (for example, pages that could not be printed){% endif %}.</p>
+{% endif %}
+
 {% if form.non_field_errors %}<div class="alert">{{ form.non_field_errors|join:" " }}</div>{% endif %}
 
 <form method="post" class="card-form" novalidate>
@@ -27,7 +31,7 @@
     {% if field.errors %}<p class="field-error">{{ field.errors|join:" " }}</p>{% endif %}
   </div>
   {% endfor %}
-  <button type="submit" class="pay-button">Pay {{ session.amount }} {{ session.currency }}</button>
+  <button type="submit" class="pay-button">{% if session.capture_method == "manual" %}Authorise{% else %}Pay{% endif %} {{ session.amount }} {{ session.currency }}</button>
 </form>
 
 <form method="post" action="{% url 'cancel' session.id %}" class="cancel-form">

@@ -12,6 +12,10 @@ way as with Stripe Checkout:
    a shared webhook secret) and the timestamp, then applies the result.
 4. When the payer comes back, Chapify also asks the gateway's API for the
    session's result, so the payment is recorded even if a webhook is late.
+5. The card is only *authorised* (the amount is put on hold, "capture later").
+   When the print job ends, Chapify captures the cost of what was actually
+   delivered and releases the rest (printing/settlement.py). After a paper
+   jam the customer pays only for the pages that were printed.
 
 The result is applied by services.apply_payment_notification, which checks
 reference, amount and currency and is idempotent. The browser never decides
@@ -64,6 +68,7 @@ class PaymentResult:
     amount: str
     currency: str
     gateway_transaction_id: str
+    held: bool = False  # APPROVED as an authorisation hold, not charged yet
 
     def as_notification(self):
         return {
@@ -72,6 +77,7 @@ class PaymentResult:
             "amount": self.amount,
             "currency": self.currency,
             "gateway_transaction_id": self.gateway_transaction_id,
+            "held": self.held,
         }
 
 
@@ -214,6 +220,7 @@ class ChapifyPayGateway:
                 "currency": payment.currency,
                 "description": description,
                 "line_items": items,
+                "capture_method": "manual",  # hold now, capture what was printed later
                 "success_url": success_url,
                 "cancel_url": cancel_url,
             },
@@ -225,7 +232,8 @@ class ChapifyPayGateway:
 
     @staticmethod
     def _result(session):
-        if session.get("payment_status") == "paid":
+        held = session.get("payment_status") == "authorized"
+        if session.get("payment_status") == "paid" or held:
             result = "APPROVED"
         elif session.get("payment_status") == "declined":
             result = "DECLINED"
@@ -238,7 +246,31 @@ class ChapifyPayGateway:
             amount=_amount(session.get("amount")),
             currency=str(session.get("currency", "")),
             gateway_transaction_id=str(payment.get("id") or session.get("id", ""))[:100],
+            held=held,
         )
+
+    def capture(self, payment, amount):
+        """Charge ``amount`` of the hold; the gateway releases the rest. Returns the captured amount."""
+        status, data = http_request(
+            "POST",
+            f"{self.base_url}/v1/checkout/sessions/{payment.gateway_session_id}/capture",
+            self._headers(),
+            json_body={"amount": str(amount)},
+        )
+        if status != 200 or not data or data.get("status") != "complete":
+            detail = (data or {}).get("error", f"HTTP {status}")
+            raise GatewayUnavailable(f"The payment service refused the capture ({detail}).")
+        return Decimal(str(data.get("amount_captured")))
+
+    def release(self, payment):
+        status, data = http_request(
+            "POST",
+            f"{self.base_url}/v1/checkout/sessions/{payment.gateway_session_id}/release",
+            self._headers(),
+        )
+        if status != 200 or not data or data.get("status") != "released":
+            detail = (data or {}).get("error", f"HTTP {status}")
+            raise GatewayUnavailable(f"The payment service refused to release the hold ({detail}).")
 
     def retrieve(self, session_id):
         status, data = http_request("GET", f"{self.base_url}/v1/checkout/sessions/{session_id}", self._headers())
@@ -289,6 +321,8 @@ class StripeGateway:
             ("line_items[0][price_data][currency]", payment.currency.lower()),
             ("line_items[0][price_data][unit_amount]", str(cents)),
             ("line_items[0][price_data][product_data][name]", description),
+            # Authorise only; Chapify captures what was printed when the job ends.
+            ("payment_intent_data[capture_method]", "manual"),
             # Stripe replaces {CHECKOUT_SESSION_ID} with the session id.
             ("success_url", f"{success_url}&session_id={{CHECKOUT_SESSION_ID}}"),
             ("cancel_url", cancel_url),
@@ -299,10 +333,23 @@ class StripeGateway:
             raise GatewayUnavailable(f"Stripe refused the checkout ({detail}).")
         return CheckoutSession(data["id"], data["url"], int(data["expires_at"]))
 
-    @staticmethod
-    def _result(session, declined=False):
+    def _intent_is_held(self, intent_id):
+        """True if the PaymentIntent is authorised and waiting for capture."""
+        if not intent_id:
+            return False
+        status, data = http_request("GET", f"{self.api_base}/payment_intents/{intent_id}", self._headers())
+        if status != 200 or not data:
+            raise GatewayUnavailable("Stripe could not confirm this payment yet.")
+        return data.get("status") == "requires_capture"
+
+    def _result(self, session, declined=False):
+        held = False
         if not declined and session.get("payment_status") != "paid":
-            return None
+            # With manual capture a completed session stays "unpaid" until it is
+            # captured; the PaymentIntent tells whether the card was authorised.
+            if session.get("status") != "complete" or not self._intent_is_held(session.get("payment_intent")):
+                return None
+            held = True
         cents = session.get("amount_total")
         if not isinstance(cents, int):
             raise InvalidWebhook("invalid amount")
@@ -312,7 +359,31 @@ class StripeGateway:
             amount=_amount(Decimal(cents) / 100),
             currency=str(session.get("currency", "")).upper(),
             gateway_transaction_id=str(session.get("payment_intent") or session.get("id", ""))[:100],
+            held=held,
         )
+
+    def capture(self, payment, amount):
+        cents = int((Decimal(amount) * 100).to_integral_value())
+        status, data = http_request(
+            "POST",
+            f"{self.api_base}/payment_intents/{payment.gateway_reference}/capture",
+            self._headers(),
+            form=[("amount_to_capture", str(cents))],
+        )
+        if status != 200 or not data or data.get("status") != "succeeded":
+            detail = ((data or {}).get("error") or {}).get("message", f"HTTP {status}")
+            raise GatewayUnavailable(f"Stripe refused the capture ({detail}).")
+        return Decimal(data.get("amount_received", cents)) / 100
+
+    def release(self, payment):
+        status, data = http_request(
+            "POST",
+            f"{self.api_base}/payment_intents/{payment.gateway_reference}/cancel",
+            self._headers(),
+        )
+        if status != 200 or not data or data.get("status") != "canceled":
+            detail = ((data or {}).get("error") or {}).get("message", f"HTTP {status}")
+            raise GatewayUnavailable(f"Stripe refused to release the hold ({detail}).")
 
     def retrieve(self, session_id):
         status, data = http_request("GET", f"{self.api_base}/checkout/sessions/{session_id}", self._headers())

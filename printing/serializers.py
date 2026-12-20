@@ -66,10 +66,12 @@ class PrintRequestSerializer(serializers.ModelSerializer):
             "scan_fee",
             "total_price",
             "digital_copy_available",
+            "remainder_of",
             "created_at",
             "updated_at",
         ]
         extra_kwargs = {
+            "remainder_of": {"help_text": "The failed request whose remaining pages this request prints."},
             "document_pages": {"help_text": "Number of selected pages (settings.page_range)."},
             "scan_fee": {"help_text": "Part of total_price paid for scanning (0 for uploaded PDFs)."},
         }
@@ -87,6 +89,9 @@ class PaymentTransactionSerializer(serializers.ModelSerializer):
             "payment_status",
             "payment_date",
             "gateway_reference",
+            "settlement",
+            "captured_amount",
+            "settled_at",
         ]
 
 
@@ -125,6 +130,7 @@ class PrintJobSerializer(serializers.ModelSerializer):
             "started_at",
             "completed_at",
             "failure_reason",
+            "pages_printed",
         ]
 
 

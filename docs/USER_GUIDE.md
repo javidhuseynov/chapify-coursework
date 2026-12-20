@@ -11,7 +11,12 @@ The application runs in a web browser. Locally it is at http://127.0.0.1:8000/.
 1. Open Chapify. Every page first shows the log-in screen; choose **Create an account**.
 2. Enter a username, your email address and a password (twice). Chapify rejects passwords that
    are too short, too common, only numbers or too similar to your username.
-3. After registering you are logged in and see your **Home** page. Next time use **Log in**.
+3. Chapify emails you a 6-digit code. Enter it to finish: this proves the address is yours.
+   You then see your **Home** page.
+
+**Logging in** takes two steps: your username and password, then the 6-digit code that Chapify
+emails you (valid for 10 minutes, usable once). **Send a new code** on the code page replaces it
+if the email does not arrive. Someone who only knows your password cannot log in.
 
 After logging in, Chapify decides from your account which pages you see: students get
 **Print a document**, **Scan a paper document**, **Home** and **My requests**; administrators get the operations pages
@@ -106,7 +111,9 @@ pages 1-5 of it cost 2.00 EUR. The full price list is on **Prices and help**.
 1. On the payment page check the job slip and press **Pay … EUR**.
 2. You are taken to the payment provider's page (**Chapify Pay**, a separate site). It runs in
    *test mode*: enter a **test card**, for example `4242 4242 4242 4242`, any name, any future
-   expiry date (MM/YY) and any 3-digit security code, and press **Pay**. The list of test cards is
+   expiry date (MM/YY) and any 3-digit security code, and press **Authorise**. The amount is only
+   **reserved** on your card: it is charged when your request is finished, and only for what you
+   received. The list of test cards is
    under *Test card numbers* on that page; `4000 0000 0000 9995` shows a declined payment.
 3. After a successful payment you return to Chapify automatically. After a declined payment the
    provider shows the reason; press **Return to the merchant**. **Cancel and return to Chapify**
@@ -133,10 +140,18 @@ progress timeline with times, the print job and the payment. Request statuses:
 | Payment rejected | The gateway declined the payment; you may try again |
 | Payment confirmed | Paid; the print job is queued or printing |
 | Completed | Printed; collect your printout (for a digital copy only: ready to download) |
-| Failed | The printer had a problem (for example a paper jam); staff can print it again |
+| Failed | The printer had a problem (for example a paper jam); you pay only for the printed pages |
 | Cancelled | Cancelled by you, or not paid within 24 hours |
 
 The print job shows *Queued*, *In progress*, *Completed* or *Failed* (with the reason).
+
+**If the printer stops part-way** (for example a paper jam after 8 of 10 pages), the request page
+says how many pages were printed. You are charged only for those pages; the rest of the reserved
+amount is released. Press **Print the remaining 2 pages** to create a new request for exactly the
+missing pages (it continues where the printer stopped) and pay for them.
+
+**Scans:** a paid digital copy is emailed to you as a PDF and can also be downloaded from the
+request page for 24 hours.
 
 **My requests** can be searched by request number or file name and filtered by status.
 

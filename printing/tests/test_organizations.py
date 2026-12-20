@@ -14,7 +14,7 @@ from chapify.settings import database_from_url
 from printing import organizations, services
 from printing.models import AuditLog, Organization, Printer, PrintJob, PrintRequest, Profile, ScanRequest
 
-from .base import PASSWORD, ChapifyTestCase, default_options, gateway_result, registration_data, User
+from .base import PASSWORD, ChapifyTestCase, default_options, gateway_result, last_login_code, registration_data, User
 
 
 class DomainTests(SimpleTestCase):
@@ -86,9 +86,10 @@ class MembershipTests(OrganizationTestCase):
 
         # Not a member yet: typing the address is not proof of owning it.
         self.assertIsNone(organizations.user_organization(user))
-        self.assertEqual(len(mail.outbox), 1)
-        self.assertEqual(mail.outbox[0].to, ["jonas@stud.vu.lt"])
-        link = re.search(r"http://testserver(/account/organisation/confirm/\S+/)", mail.outbox[0].body).group(1)
+        self.assertEqual([message.to for message in mail.outbox], [["jonas@stud.vu.lt"], ["jonas@stud.vu.lt"]])
+        self.client.post(reverse("login_verify"), {"code": last_login_code()})  # finish the login
+        membership = next(message for message in mail.outbox if "organisation/confirm" in message.body)
+        link = re.search(r"http://testserver(/account/organisation/confirm/\S+/)", membership.body).group(1)
 
         response = self.client.get(link, follow=True)
         self.assertContains(response, "You are now a member of Vilnius University")
@@ -97,7 +98,8 @@ class MembershipTests(OrganizationTestCase):
 
     def test_regular_address_sends_no_email(self):
         self.client.post(reverse("register"), registration_data("ona"), follow=True)
-        self.assertEqual(mail.outbox, [])
+        # Only the login code that finishes the registration.
+        self.assertEqual([message.subject[:23] for message in mail.outbox], ["Your Chapify login code"])
         self.assertIsNone(organizations.user_organization(User.objects.get(username="ona")))
 
     def test_link_only_works_for_its_own_account_and_address(self):

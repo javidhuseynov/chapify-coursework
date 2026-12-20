@@ -7,9 +7,11 @@ from rest_framework.decorators import api_view, authentication_classes, permissi
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
-from . import api_tokens
-from .login_protection import audit_blocked_attempt, client_ip, is_locked, lockout_message, register_failure, reset_failures
-from .models import ApiToken
+from django.conf import settings
+
+from . import api_tokens, two_factor
+from .login_protection import audit_blocked_attempt, client_ip, is_locked, lockout_message, register_failure
+from .models import ApiToken, LoginChallenge
 from .serializers import ErrorSerializer as ERROR
 
 
@@ -22,6 +24,17 @@ class TokenRequestSerializer(serializers.Serializer):
         max_length=100,
         help_text="Label for this client, shown to the user (e.g. 'Chapify mobile').",
     )
+
+
+class CodeSentSerializer(serializers.Serializer):
+    challenge = serializers.CharField(help_text="Send it with the emailed code to /api/auth/token/verify/.")
+    detail = serializers.CharField()
+    expires_at = serializers.DateTimeField()
+
+
+class CodeSerializer(serializers.Serializer):
+    challenge = serializers.CharField(max_length=64)
+    code = serializers.CharField(max_length=12, help_text="The 6-digit code from the email.")
 
 
 class IssuedTokenSerializer(serializers.Serializer):
@@ -46,17 +59,19 @@ class ApiTokenSerializer(serializers.ModelSerializer):
 
 @extend_schema(
     tags=["Authentication"],
-    summary="Log in and get an API token",
+    summary="Log in, step 1: password",
     description=(
-        "Exchanges a username and password for a new API token. The token expires "
-        "after the configured lifetime (7 days by default) and can be revoked. "
-        "Repeated failed attempts lock the username for this IP address."
+        "Checks the username and password and emails a 6-digit login code to the account "
+        "(two-factor authentication). Send the returned challenge and the code to "
+        "/api/auth/token/verify/ to get the token. Repeated failed attempts lock the "
+        "username for this IP address."
     ),
     request=TokenRequestSerializer,
     responses={
-        201: IssuedTokenSerializer,
-        400: OpenApiResponse(ERROR, description="Wrong username or password, or a disabled account."),
-        429: OpenApiResponse(ERROR, description="Too many failed attempts."),
+        202: CodeSentSerializer,
+        400: OpenApiResponse(ERROR, description="Wrong username or password, a disabled account, or no email address."),
+        429: OpenApiResponse(ERROR, description="Too many failed attempts or too many codes."),
+        503: OpenApiResponse(ERROR, description="The login code could not be emailed."),
     },
     auth=[],
 )
@@ -82,8 +97,73 @@ def obtain_token(request):
             status=status.HTTP_400_BAD_REQUEST,
         )
 
-    reset_failures(username, ip)
-    token, raw_token = api_tokens.issue_token(user, serializer.validated_data.get("name") or "API client")
+    try:
+        challenge = two_factor.send_code(
+            user,
+            LoginChallenge.PURPOSE_API,
+            ip=ip,
+            token_name=serializer.validated_data.get("name") or "API client",
+        )
+    except two_factor.TwoFactorError as error:
+        if "Too many" in str(error):
+            code = status.HTTP_429_TOO_MANY_REQUESTS
+        elif "could not be emailed" in str(error):
+            code = status.HTTP_503_SERVICE_UNAVAILABLE
+        else:
+            code = status.HTTP_400_BAD_REQUEST
+        return Response({"detail": str(error)}, status=code)
+
+    return Response(
+        {
+            "challenge": challenge.public_id,
+            "detail": (
+                f"A login code was sent to {two_factor.mask_email(challenge.email)}. "
+                f"It is valid for {settings.LOGIN_CODE_TTL_MINUTES} minutes."
+            ),
+            "expires_at": challenge.expires_at,
+        },
+        status=status.HTTP_202_ACCEPTED,
+    )
+
+
+@extend_schema(
+    tags=["Authentication"],
+    summary="Log in, step 2: emailed code",
+    description=(
+        "Exchanges the challenge from step 1 and the emailed code for a new API token. "
+        "The token expires after the configured lifetime (7 days by default) and can be revoked. "
+        f"A challenge allows {settings.LOGIN_CODE_MAX_ATTEMPTS} wrong codes and can be used once."
+    ),
+    request=CodeSerializer,
+    responses={
+        201: IssuedTokenSerializer,
+        400: OpenApiResponse(ERROR, description="Wrong, expired or used code."),
+        429: OpenApiResponse(ERROR, description="Too many failed attempts."),
+    },
+    auth=[],
+)
+@api_view(["POST"])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def verify_token_code(request):
+    serializer = CodeSerializer(data=request.data)
+    serializer.is_valid(raise_exception=True)
+    ip = client_ip(request)
+    challenge = two_factor.open_challenge(serializer.validated_data["challenge"], LoginChallenge.PURPOSE_API)
+
+    if challenge is None:
+        return Response({"detail": "Unknown login challenge. Please log in again."}, status=status.HTTP_400_BAD_REQUEST)
+
+    if is_locked(challenge.user.username, ip):
+        audit_blocked_attempt(challenge.user.username, ip)
+        return Response({"detail": lockout_message()}, status=status.HTTP_429_TOO_MANY_REQUESTS)
+
+    try:
+        user = two_factor.check_code(challenge, serializer.validated_data["code"], ip=ip)
+    except two_factor.TwoFactorError as error:
+        return Response({"detail": str(error)}, status=status.HTTP_400_BAD_REQUEST)
+
+    token, raw_token = api_tokens.issue_token(user, challenge.token_name or "API client")
 
     return Response(
         {

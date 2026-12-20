@@ -6,7 +6,7 @@ from django.urls import reverse
 from printing import api_tokens, services
 from printing.models import AuditLog, Printer, PrintJob, PrintRequest, Profile
 
-from .base import PASSWORD, ChapifyTestCase
+from .base import PASSWORD, ChapifyTestCase, last_login_code
 
 User = get_user_model()
 
@@ -215,6 +215,10 @@ class AuthenticationAuditTests(ChapifyTestCase):
     def test_successful_login_and_logout_are_logged(self):
         user = self.make_user()
         self.client.post(reverse("login"), {"username": "alice", "password": PASSWORD})
+        # The password alone is not a login: the emailed code is still missing.
+        self.assertFalse(AuditLog.objects.filter(event_type=AuditLog.EVENT_LOGIN_SUCCESS, user=user).exists())
+        self.assertTrue(AuditLog.objects.filter(event_type=AuditLog.EVENT_LOGIN_CODE_SENT, user=user).exists())
+        self.client.post(reverse("login_verify"), {"code": last_login_code()})
         self.assertTrue(AuditLog.objects.filter(event_type=AuditLog.EVENT_LOGIN_SUCCESS, user=user).exists())
 
         self.client.post(reverse("logout"))
@@ -239,5 +243,6 @@ class AuthenticationAuditTests(ChapifyTestCase):
 
         self.client.post(reverse("register"), registration_data("newbie"))
         user = User.objects.get(username="newbie")
+        self.client.post(reverse("login_verify"), {"code": last_login_code()})
         self.assertEqual(AuditLog.objects.filter(event_type=AuditLog.EVENT_ACCOUNT_REGISTERED, user=user).count(), 1)
         self.assertEqual(AuditLog.objects.filter(event_type=AuditLog.EVENT_LOGIN_SUCCESS, user=user).count(), 1)

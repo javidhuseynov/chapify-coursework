@@ -26,8 +26,8 @@ class PaymentInline(admin.TabularInline):
 
 @admin.register(CheckoutSession)
 class CheckoutSessionAdmin(ReadOnly):
-    list_display = ("id", "merchant_reference", "amount", "currency", "status", "created_at")
-    list_filter = ("status", "currency")
+    list_display = ("id", "merchant_reference", "amount", "amount_captured", "currency", "capture_method", "status", "created_at")
+    list_filter = ("status", "capture_method", "currency")
     search_fields = ("id", "merchant_reference", "description")
     inlines = [PaymentInline]
 

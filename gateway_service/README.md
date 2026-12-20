@@ -33,6 +33,18 @@ which the card page lists above the total, for example *Scanning, 4 pages 0.20* 
 x 2 copies 0.40*. The gateway refuses a breakdown whose amounts do not add up to the session amount,
 so the payer never sees parts that differ from what is charged.
 
+**Holds (capture later).** Chapify creates sessions with `"capture_method": "manual"`. The card is
+then only authorised: the session becomes `authorized` (`payment_status: "authorized"`, the payer's
+page says the amount is *reserved*). When the print job ends Chapify calls, with its secret key,
+
+- `POST /v1/checkout/sessions/<id>/capture` with `{"amount": "0.80"}`: charges that much (at most the
+  authorised amount) and releases the rest; the session becomes `complete` with `amount_captured`;
+- `POST /v1/checkout/sessions/<id>/release`: charges nothing; the session becomes `released`.
+
+Both are idempotent. A hold that is neither captured nor released is released automatically after
+7 days (`AUTHORIZATION_HOURS`), as card networks do. Sessions without `capture_method` are charged at
+once, as before.
+
 Chapify trusts a result only when it comes from the gateway: as a webhook with a valid signature
 (HMAC-SHA256 of timestamp and body with the shared webhook secret, at most 5 minutes old), or from
 the gateway's API called with Chapify's own secret key. The browser's return URL only tells Chapify

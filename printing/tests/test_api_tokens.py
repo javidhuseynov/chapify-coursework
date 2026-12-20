@@ -9,7 +9,7 @@ from django.utils import timezone
 from printing import api_tokens, services
 from printing.models import ApiToken, AuditLog, Profile
 
-from .base import PASSWORD, ChapifyTestCase
+from .base import PASSWORD, ChapifyTestCase, last_login_code
 
 
 def auth(raw_token):
@@ -21,9 +21,15 @@ class TokenIssueTests(ChapifyTestCase):
         self.user = self.make_user()
 
     def obtain(self, **extra):
+        """Both login steps: password (a code is emailed), then the code. Returns the last response."""
         data = {"username": "alice", "password": PASSWORD}
         data.update(extra)
-        return self.client.post("/api/auth/token/", data)
+        first = self.client.post("/api/auth/token/", data)
+        if first.status_code != 202:
+            return first
+        return self.client.post(
+            "/api/auth/token/verify/", {"challenge": first.json()["challenge"], "code": last_login_code()}
+        )
 
     def test_login_returns_token_once_and_stores_only_its_hash(self):
         response = self.obtain(name="Chapify mobile")

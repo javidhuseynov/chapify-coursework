@@ -118,6 +118,19 @@ def explain(print_request, job=None, now=None):
             where = f" on {job.printer.printer_name}" if job.printer_id else ""
             reason = (job.failure_reason or "no reason given").rstrip(".")
             details.append(f"Printing failed{where} at {_when(job.completed_at)}: {reason}.")
+        from . import settlement  # noqa: PLC0415
+
+        if job is not None and job.job_status == PrintJob.STATUS_FAILED:
+            details.append(f"{job.pages_printed} of {job.total_pages} page(s) were printed before the failure.")
+        partial = settlement.is_partial(print_request)
+        if partial:
+            payment = settlement.confirmed_payment(print_request)
+            details.append(
+                f"The customer is charged {payment.amount_to_capture} {payment.currency} for the printed pages; "
+                f"the remaining {payment.amount - payment.amount_to_capture} {payment.currency} of the hold is released. "
+                "The customer can print the remaining pages as a new request, so the job is not printed again here."
+            )
+            return Explanation("Printing failed", "bad", details, can_retry=False)
         can_retry = bool(job and job.job_status == PrintJob.STATUS_FAILED and print_request.document.has_file())
         details.append(
             "The customer has paid, so the job can be printed again once the problem is fixed."

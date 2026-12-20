@@ -11,6 +11,10 @@ from .forms import CardForm
 from .models import CheckoutSession
 
 
+# The payer goes back to the merchant once the card was charged or the amount is on hold.
+PAID_STATUSES = (CheckoutSession.STATUS_COMPLETE, CheckoutSession.STATUS_AUTHORIZED)
+
+
 def with_session_id(url, session_id):
     separator = "&" if "?" in url else "?"
     return f"{url}{separator}session_id={session_id}"
@@ -25,7 +29,7 @@ def pay(request, session_id):
     session = services.expire_if_due(get_object_or_404(CheckoutSession, pk=session_id))
     services.deliver_due(limit=3)  # retry late webhooks while someone is using the gateway
 
-    if session.status == CheckoutSession.STATUS_COMPLETE:
+    if session.status in PAID_STATUSES:
         return HttpResponseRedirect(with_session_id(session.success_url, session.id))
     if session.status == CheckoutSession.STATUS_FAILED:
         return render_result(request, session)
@@ -40,7 +44,7 @@ def pay(request, session_id):
             session.refresh_from_db()
             return render(request, "checkout/closed.html", {"session": session}, status=409)
         session.refresh_from_db()
-        if session.status == CheckoutSession.STATUS_COMPLETE:
+        if session.status in PAID_STATUSES:
             return HttpResponseRedirect(with_session_id(session.success_url, session.id))
         return render_result(request, session)
 

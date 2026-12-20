@@ -122,8 +122,10 @@ class ChapifyClient:
     def complete(self, job_id):
         return self._request("POST", f"api/printer/jobs/{job_id}/complete/")[1]
 
-    def fail(self, job_id, reason):
-        return self._request("POST", f"api/printer/jobs/{job_id}/fail/", {"reason": reason[:200]})[1]
+    def fail(self, job_id, reason, pages_printed=0):
+        """Report a failed job and how many pages came out first (only those are charged)."""
+        payload = {"reason": reason[:200], "pages_printed": int(pages_printed or 0)}
+        return self._request("POST", f"api/printer/jobs/{job_id}/fail/", payload)[1]
 
     # --- scanning ---------------------------------------------------------------
 

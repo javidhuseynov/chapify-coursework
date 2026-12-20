@@ -365,7 +365,7 @@ class StripeAdapterTests(ChapifyTestCase):
         body = json.dumps({"type": "checkout.session.completed", "livemode": False,
                            "data": {"object": stripe_session}}).encode()
         result = gateway.parse_webhook(body, {"Stripe-Signature": signature_header("whsec_stripe", body)})
-        self.assertEqual(result.as_notification(), gateway_result(payment, gateway_transaction_id="pi_test_1"))
+        self.assertEqual(result.as_notification(), {**gateway_result(payment, gateway_transaction_id="pi_test_1"), "held": False})
 
         live = json.dumps({"type": "checkout.session.completed", "livemode": True, "data": {"object": stripe_session}}).encode()
         with self.assertRaises(payment_gateways.InvalidWebhook):

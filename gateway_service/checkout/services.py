@@ -81,11 +81,16 @@ def create_session(merchant, data):
         if origin(url) not in settings.ALLOWED_RETURN_ORIGINS:
             raise GatewayError(f"{name} must point to an allowed merchant site.")
     line_items = parse_line_items(data.get("line_items"), amount)
+    capture_method = str(data.get("capture_method") or CheckoutSession.CAPTURE_AUTOMATIC)
+    if capture_method not in (CheckoutSession.CAPTURE_AUTOMATIC, CheckoutSession.CAPTURE_MANUAL):
+        raise GatewayError('capture_method must be "automatic" or "manual".')
 
     now = timezone.now()
     with transaction.atomic():
         if CheckoutSession.objects.filter(
-            merchant=merchant["id"], merchant_reference=reference, status=CheckoutSession.STATUS_COMPLETE
+            merchant=merchant["id"],
+            merchant_reference=reference,
+            status__in=(CheckoutSession.STATUS_COMPLETE, CheckoutSession.STATUS_AUTHORIZED),
         ).exists():
             raise GatewayError("This merchant reference has already been paid.", status=409)
 
@@ -95,6 +100,7 @@ def create_session(merchant, data):
             status=CheckoutSession.STATUS_OPEN,
             amount=amount,
             currency=currency,
+            capture_method=capture_method,
             expires_at__gt=now + timedelta(minutes=2),
         ).first()
         if existing:
@@ -107,6 +113,7 @@ def create_session(merchant, data):
             currency=currency,
             description=description,
             line_items=line_items,
+            capture_method=capture_method,
             success_url=success_url,
             cancel_url=cancel_url,
             expires_at=now + timedelta(minutes=settings.CHECKOUT_SESSION_MINUTES),
@@ -115,9 +122,20 @@ def create_session(merchant, data):
 
 
 def expire_if_due(session):
-    if session.status == CheckoutSession.STATUS_OPEN and session.expires_at <= timezone.now():
+    now = timezone.now()
+    if session.status == CheckoutSession.STATUS_OPEN and session.expires_at <= now:
         CheckoutSession.objects.filter(pk=session.pk, status=CheckoutSession.STATUS_OPEN).update(
-            status=CheckoutSession.STATUS_EXPIRED, closed_at=timezone.now()
+            status=CheckoutSession.STATUS_EXPIRED, closed_at=now
+        )
+        session.refresh_from_db()
+    elif (
+        session.status == CheckoutSession.STATUS_AUTHORIZED
+        and session.authorization_expires_at
+        and session.authorization_expires_at <= now
+    ):
+        # Card networks drop uncaptured holds after a few days; so does this gateway.
+        CheckoutSession.objects.filter(pk=session.pk, status=CheckoutSession.STATUS_AUTHORIZED).update(
+            status=CheckoutSession.STATUS_RELEASED
         )
         session.refresh_from_db()
     return session
@@ -136,6 +154,11 @@ def session_json(session, base_url=""):
         "currency": session.currency,
         "description": session.description,
         "line_items": session.line_items,
+        "capture_method": session.capture_method,
+        "amount_captured": None if session.amount_captured is None else str(session.amount_captured),
+        "authorization_expires_at": (
+            int(session.authorization_expires_at.timestamp()) if session.authorization_expires_at else None
+        ),
         "created": int(session.created_at.timestamp()),
         "expires_at": int(session.expires_at.timestamp()),
         "payment": None if payment is None else {
@@ -150,16 +173,24 @@ def session_json(session, base_url=""):
 def pay(session, card):
     """Charge a test card. ``card`` comes from forms.CardForm.cleaned_data.
 
-    One payment per session: the session becomes complete (paid) or failed
-    (declined), and a webhook event is queued and sent.
+    One payment per session: the session becomes complete (paid), authorized
+    (amount on hold, manual capture) or failed (declined), and a webhook event
+    is queued and sent.
     """
     decline_code = card["decline_code"]
-    new_status = CheckoutSession.STATUS_FAILED if decline_code else CheckoutSession.STATUS_COMPLETE
+    if decline_code:
+        new_status = CheckoutSession.STATUS_FAILED
+    elif session.capture_method == CheckoutSession.CAPTURE_MANUAL:
+        new_status = CheckoutSession.STATUS_AUTHORIZED
+    else:
+        new_status = CheckoutSession.STATUS_COMPLETE
+    now = timezone.now()
+    hold_until = now + timedelta(hours=settings.AUTHORIZATION_HOURS) if new_status == CheckoutSession.STATUS_AUTHORIZED else None
 
     with transaction.atomic():
         claimed = CheckoutSession.objects.filter(
-            pk=session.pk, status=CheckoutSession.STATUS_OPEN, expires_at__gt=timezone.now()
-        ).update(status=new_status, closed_at=timezone.now())
+            pk=session.pk, status=CheckoutSession.STATUS_OPEN, expires_at__gt=now
+        ).update(status=new_status, closed_at=now, authorization_expires_at=hold_until)
         if not claimed:
             raise GatewayError("This checkout session is no longer open.", status=409)
 
@@ -191,6 +222,49 @@ def pay(session, card):
         transaction.on_commit(lambda: deliver(event))
 
     return payment
+
+
+def capture(session, raw_amount):
+    """Charge ``raw_amount`` (at most the authorised amount) of a hold; release the rest.
+
+    Repeating the same capture returns the session unchanged (idempotent).
+    """
+    try:
+        amount = Decimal(str(raw_amount)).quantize(Decimal("0.01"))
+    except (InvalidOperation, TypeError):
+        raise GatewayError("amount must be a decimal number such as \"0.30\".")
+
+    session = expire_if_due(session)
+    if session.status == CheckoutSession.STATUS_COMPLETE and session.amount_captured == amount:
+        return session
+    if session.status != CheckoutSession.STATUS_AUTHORIZED:
+        raise GatewayError(f"Only an authorised hold can be captured (this session is {session.status}).", 409)
+    if not Decimal("0.01") <= amount <= session.amount:
+        raise GatewayError(f"amount must be between 0.01 and the authorised {session.amount}.")
+
+    updated = CheckoutSession.objects.filter(pk=session.pk, status=CheckoutSession.STATUS_AUTHORIZED).update(
+        status=CheckoutSession.STATUS_COMPLETE, amount_captured=amount
+    )
+    session.refresh_from_db()
+    if not updated and not (session.status == CheckoutSession.STATUS_COMPLETE and session.amount_captured == amount):
+        raise GatewayError("This hold was already captured or released.", 409)
+    return session
+
+
+def release(session):
+    """Release a hold without charging anything (idempotent)."""
+    session = expire_if_due(session)
+    if session.status == CheckoutSession.STATUS_RELEASED:
+        return session
+    if session.status != CheckoutSession.STATUS_AUTHORIZED:
+        raise GatewayError(f"Only an authorised hold can be released (this session is {session.status}).", 409)
+    CheckoutSession.objects.filter(pk=session.pk, status=CheckoutSession.STATUS_AUTHORIZED).update(
+        status=CheckoutSession.STATUS_RELEASED
+    )
+    session.refresh_from_db()
+    if session.status != CheckoutSession.STATUS_RELEASED:
+        raise GatewayError("This hold was already captured.", 409)
+    return session
 
 
 def cancel(session):

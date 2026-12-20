@@ -265,10 +265,14 @@ SCAN_MAX_WAITING_PER_USER = 3
 # window of the server (enough for local development and the demo).
 ORGANIZATION_CONFIRMATION_HOURS = env_int("CHAPIFY_ORGANIZATION_CONFIRMATION_HOURS", 72)
 EMAIL_HOST = env_str("CHAPIFY_EMAIL_HOST", "")
+# Without SMTP, every email is saved as an .eml file in EMAIL_OUTBOX_DIR (open
+# it with any mail program, attachments included) and a short summary, with
+# the text but without attachments, is printed in the server window.
 EMAIL_BACKEND = (
     "django.core.mail.backends.smtp.EmailBackend" if EMAIL_HOST
-    else "django.core.mail.backends.console.EmailBackend"
+    else "printing.email_backend.OutboxEmailBackend"
 )
+EMAIL_OUTBOX_DIR = env_str("CHAPIFY_EMAIL_OUTBOX_DIR", "") or str(BASE_DIR / "outbox")
 EMAIL_PORT = env_int("CHAPIFY_EMAIL_PORT", 587)
 EMAIL_HOST_USER = env_str("CHAPIFY_EMAIL_HOST_USER", "")
 EMAIL_HOST_PASSWORD = env_str("CHAPIFY_EMAIL_HOST_PASSWORD", "")
@@ -311,6 +315,12 @@ else:
 # after this many failed attempts, for this many seconds.
 LOGIN_FAILURE_LIMIT = env_int("CHAPIFY_LOGIN_FAILURE_LIMIT", 5)
 LOGIN_LOCKOUT_SECONDS = env_int("CHAPIFY_LOGIN_LOCKOUT_SECONDS", 15 * 60)
+
+# Two-factor authentication (printing/two_factor.py): after the password, every
+# login (web and API token) needs a 6-digit code sent to the account's email.
+LOGIN_CODE_TTL_MINUTES = env_int("CHAPIFY_LOGIN_CODE_TTL_MINUTES", 10)
+LOGIN_CODE_MAX_ATTEMPTS = 5
+LOGIN_CODES_PER_HOUR = env_int("CHAPIFY_LOGIN_CODES_PER_HOUR", 10)
 
 # Sessions end after 8 hours or when the browser is closed.
 SESSION_COOKIE_AGE = 8 * 60 * 60

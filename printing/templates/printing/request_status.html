@@ -18,6 +18,23 @@
   {% endif %}
 </div>
 
+{% if remainder_of %}
+<div class="notice notice-info">This request prints the pages that <a href="{% url 'request_status' remainder_of.id %}">request #{{ remainder_of.id }}</a> could not print.</div>
+{% endif %}
+{% if pages_left %}
+<div class="notice notice-warning">
+  {{ pages_printed }} of {{ pages_printed|add:pages_left }} page{{ pages_printed|add:pages_left|pluralize }} {{ pages_printed|pluralize:"was,were" }} printed before the printer stopped. {{ money_summary }}
+  {% if can_print_rest %}
+  <form method="post" action="{% url 'print_remaining_pages' print_request.id %}" class="section">
+    {% csrf_token %}
+    <button type="submit" class="btn btn-primary">Print the remaining {{ pages_left }} page{{ pages_left|pluralize }} ({{ rest_price }} {{ payment_transaction.currency }})</button>
+  </form>
+  {% elif remainder %}
+  <p class="section">The remaining pages are in <a href="{% url 'request_status' remainder.id %}">request #{{ remainder.id }}</a>.</p>
+  {% endif %}
+</div>
+{% endif %}
+
 <div class="grid grid-main-side">
   <div>
     {% include "printing/partials/slip_full.html" %}
@@ -37,7 +54,7 @@
     <section class="sheet digital-copy">
       <h3>Digital copy</h3>
       {% if print_request.digital_copy_available %}
-        <p class="small muted">PDF with {{ page_selection }}. It is kept for {{ retention_hours }} hours, then deleted.</p>
+        <p class="small muted">PDF with {{ page_selection }}. We also emailed it to your verified address. It is kept for {{ retention_hours }} hours, then deleted.</p>
         <a class="btn btn-primary" href="{% url 'download_digital_copy' print_request.id %}">Download PDF</a>
       {% elif print_request.status in "AWAITING_PAYMENT PAYMENT_REJECTED" %}
         <p class="small muted">Available as soon as your payment is confirmed.</p>
@@ -57,6 +74,7 @@
           <tr><th>Status</th><td><span class="status status-{{ print_job.job_status|status_tone }}">{{ print_job.get_job_status_display }}</span></td></tr>
           <tr><th>Printer</th><td>{% if print_job.printer %}{{ print_job.printer.printer_name }}<br><span class="subtle">{{ print_job.printer.location }}, {{ print_job.printer.place }}</span>{% else %}Waiting for a free printer{% endif %}</td></tr>
           {% if print_job.failure_reason %}<tr><th>Problem</th><td>{{ print_job.failure_reason }}</td></tr>{% endif %}
+          {% if print_job.job_status == "FAILED" %}<tr><th>Printed</th><td>{{ print_job.pages_printed }} of {{ print_job.total_pages }} page{{ print_job.total_pages|pluralize }}</td></tr>{% endif %}
         </table>
       {% else %}
         <p class="small muted">A print job is created after your payment is confirmed.{% if print_request.printer %} Collect your copies at <strong>{{ print_request.printer.printer_name }}</strong>, {{ print_request.printer.location }}, {{ print_request.printer.place }}.{% endif %}</p>
@@ -73,7 +91,11 @@
           <tr><th>Amount</th><td class="num">{{ payment_transaction.amount }} {{ payment_transaction.currency }}</td></tr>
           <tr><th>Date</th><td>{{ payment_transaction.payment_date|date:"j M Y, H:i" }}</td></tr>
           {% if payment_transaction.gateway_reference %}<tr><th>Receipt number</th><td>{{ payment_transaction.gateway_reference }}</td></tr>{% endif %}
+          {% if payment_transaction.settlement == "HELD" %}<tr><th>Charged</th><td>Not yet: the amount is reserved on your card</td></tr>{% endif %}
+          {% if payment_transaction.settlement == "CAPTURED" %}<tr><th>Charged</th><td class="num">{{ payment_transaction.captured_amount }} {{ payment_transaction.currency }}</td></tr>{% endif %}
+          {% if payment_transaction.released_amount %}<tr><th>Released</th><td class="num">{{ payment_transaction.released_amount }} {{ payment_transaction.currency }}</td></tr>{% endif %}
         </table>
+        {% if money_summary and not pages_left %}<p class="small subtle section">{{ money_summary }}</p>{% endif %}
         {% if payment_attempts|length > 1 %}<p class="small subtle section">{{ payment_attempts|length }} payment attempts in total.</p>{% endif %}
       {% else %}
         <p class="small muted">Not paid yet.</p>

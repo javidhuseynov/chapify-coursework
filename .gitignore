@@ -56,3 +56,4 @@ gateway_service/gateway.sqlite3
 gateway_service/staticfiles/
 loadtest-results*
 *.log
+outbox/

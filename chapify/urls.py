@@ -2,11 +2,15 @@ from django.contrib import admin
 from django.urls import include, path
 
 from printing import api_auth, printer_api
+from printing.views import admin_login_redirect
 from printing.api_docs import ApiDocsView, ApiSchemaView
 
 urlpatterns = [
+    # The Django admin uses Chapify's login, so the emailed code cannot be skipped.
+    path("admin/login/", admin_login_redirect, name="admin_login_redirect"),
     path("admin/", admin.site.urls),
     path("api/auth/token/", api_auth.obtain_token, name="api_token_auth"),
+    path("api/auth/token/verify/", api_auth.verify_token_code, name="api_token_verify"),
     path("api/auth/token/revoke/", api_auth.revoke_current_token, name="api_token_revoke"),
     path("api/auth/tokens/", api_auth.list_tokens, name="api_token_list"),
     path("api/auth/tokens/<int:token_id>/", api_auth.delete_token, name="api_token_delete"),
