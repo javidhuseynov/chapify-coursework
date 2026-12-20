@@ -88,13 +88,14 @@
   {% if payments %}
   <div class="table-wrap">
     <table class="data">
-      <thead><tr><th>Started</th><th class="num">Amount</th><th>Result</th><th>Gateway transaction</th><th>Payment reference</th></tr></thead>
+      <thead><tr><th>Started</th><th class="num">Amount</th><th>Result</th><th class="num">Charged</th><th>Gateway transaction</th><th>Payment reference</th></tr></thead>
       <tbody>
       {% for payment in payments %}
         <tr>
           <td class="nowrap">{{ payment.payment_date|date:"j M Y, H:i:s" }}</td>
           <td class="num">{{ payment.amount }} {{ payment.currency }}</td>
           <td><span class="status status-{{ payment.payment_status|status_tone }}">{{ payment.get_payment_status_display }}</span></td>
+          <td class="num">{% if payment.settlement == "CAPTURED" %}{{ payment.captured_amount }}{% elif payment.settlement == "RELEASED" %}0.00 (released){% elif payment.settlement == "HELD" %}on hold{% if payment.amount_to_capture != None %}, {{ payment.amount_to_capture }} pending{% endif %}{% else %}—{% endif %}</td>
           <td class="ref">{{ payment.gateway_reference|default:"—" }}</td>
           <td class="ref small">{{ payment.reference }}</td>
         </tr>

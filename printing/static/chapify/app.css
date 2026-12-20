@@ -678,6 +678,8 @@ table.kv td { padding: var(--space-2) 0; overflow-wrap: anywhere; }
 .auth-card { width: 100%; max-width: 380px; }
 .auth-card h2 { font-size: var(--t-2xl); }
 .auth-switch { margin-top: var(--space-5); font-size: var(--t-sm); color: var(--ink-2); }
+.btn-link { background: none; border: 0; padding: 0; font: inherit; color: var(--process); text-decoration: underline; cursor: pointer; }
+#id_code { font-size: var(--t-lg); letter-spacing: 0.3em; text-align: center; }
 
 /* Error pages */
 .error-page { min-height: 100vh; display: grid; place-items: center; padding: var(--space-6); }

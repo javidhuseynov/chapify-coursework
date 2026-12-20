@@ -53,6 +53,10 @@ matter for the test.)
 
 ## 3. Run the test (third window)
 
+Logins need the emailed 6-digit code (two-factor authentication). Without SMTP the server saves
+each email in the `outbox` folder, and the simulated students read their codes from there, so run
+Locust on the same computer as Chapify (`set LOADTEST_OUTBOX=<folder>` if the outbox is elsewhere).
+
 **With the Locust web page** (good for watching live charts and taking screenshots):
 
 ```bat

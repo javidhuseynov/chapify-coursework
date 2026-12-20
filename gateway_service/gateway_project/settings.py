@@ -130,6 +130,10 @@ ALLOWED_RETURN_ORIGINS = env_list(
 )
 
 CHECKOUT_SESSION_MINUTES = 30
+# A session created with capture_method "manual" only reserves the amount on
+# the card (an authorisation hold). The merchant captures all or part of it,
+# or releases it; an uncaptured hold is released automatically after this time.
+AUTHORIZATION_HOURS = 7 * 24
 CURRENCIES = ("EUR",)
 MIN_AMOUNT = Decimal("0.01")
 MAX_AMOUNT = Decimal("1000.00")

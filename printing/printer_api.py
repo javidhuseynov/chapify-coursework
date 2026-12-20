@@ -171,6 +171,12 @@ class ScanResultSerializer(serializers.Serializer):
 
 class FailureSerializer(serializers.Serializer):
     reason = serializers.CharField(max_length=200)
+    pages_printed = serializers.IntegerField(
+        min_value=0,
+        required=False,
+        default=0,
+        help_text="Pages (printed sides) that came out before the failure. Only these are charged.",
+    )
 
 
 class JobResultSerializer(serializers.Serializer):
@@ -343,7 +349,10 @@ def complete_job(request, job_id):
 
 @extend_schema(
     tags=TAGS, auth=AUTH, summary="Report that a job failed",
-    description="The document is kept so that an administrator can print the job again.",
+    description=(
+        "For example a paper jam. The customer is charged only for pages_printed; the rest of "
+        "the reserved amount is released, and the customer can print the remaining pages."
+    ),
     request=FailureSerializer, responses={200: JobResultSerializer, 404: ErrorSerializer},
 )
 @station_endpoint(["POST"])
@@ -355,7 +364,12 @@ def fail_job(request, job_id):
     if job is None:
         return not_your_job()
 
-    job = finish_print_job(job, False, f"Print station: {serializer.validated_data['reason']}")
+    job = finish_print_job(
+        job,
+        False,
+        f"Print station: {serializer.validated_data['reason']}",
+        pages_printed=serializer.validated_data["pages_printed"],
+    )
     return Response({"id": job.pk, "job_status": job.job_status})
 
 

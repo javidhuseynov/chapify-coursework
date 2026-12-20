@@ -11,15 +11,23 @@ loadtest_NNN accounts (python manage.py create_loadtest_users):
   webhook to Chapify, so every payment exercises all of:
   Chapify API -> Chapify Pay API -> card page -> webhook -> Chapify.
 
+Every login needs the 6-digit code that Chapify emails (two-factor
+authentication). Without SMTP the server saves emails as .eml files in its
+outbox folder; the simulated students read their codes from there, so run
+Locust on the same computer as the server (LOADTEST_OUTBOX points to it).
+
 Run (from the project folder):
     locust -f loadtest/locustfile.py --host http://127.0.0.1:8000
 """
 
+import email
 import io
 import itertools
 import os
 import random
 import re
+import time
+from pathlib import Path
 
 from locust import HttpUser, between, events, task
 from pypdf import PdfWriter
@@ -29,6 +37,21 @@ PASSWORD = os.environ.get("LOADTEST_PASSWORD", "Load-test-pass-2026")
 ACCOUNTS = int(os.environ.get("LOADTEST_ACCOUNTS", "50"))
 _numbers = itertools.cycle(range(1, ACCOUNTS + 1))
 CSRF = re.compile(r'name="csrfmiddlewaretoken" value="([^"]+)"')
+OUTBOX = Path(os.environ.get("LOADTEST_OUTBOX", Path(__file__).resolve().parents[1] / "outbox"))
+
+
+def emailed_code(username, since, attempts=50):
+    """The newest login code sent to ``username`` after ``since`` (from the server's outbox)."""
+    for _ in range(attempts):
+        for path in sorted(OUTBOX.glob("*.eml"), key=lambda p: p.stat().st_mtime, reverse=True):
+            if path.stat().st_mtime < since:
+                break
+            message = email.message_from_bytes(path.read_bytes())
+            match = re.search(r"login code: (\d{6})", message["Subject"] or "")
+            if match and username in (message["To"] or ""):
+                return match.group(1)
+        time.sleep(0.1)
+    return None
 
 
 def make_pdf(pages):
@@ -53,26 +76,50 @@ class Student(HttpUser):
         self.log_in_to_website()
 
     def log_in_to_api(self):
+        since = time.time() - 1
         with self.client.post(
             "/api/auth/token/",
             data={"username": self.username, "password": PASSWORD, "name": "Load test"},
-            name="API: log in (token)",
+            name="API: log in, step 1 (password)",
+            catch_response=True,
+        ) as response:
+            if response.status_code != 202:
+                response.failure(f"login failed: {response.status_code} {response.text[:120]}")
+                return
+            challenge = response.json()["challenge"]
+
+        code = emailed_code(self.username, since)
+        with self.client.post(
+            "/api/auth/token/verify/",
+            data={"challenge": challenge, "code": code or ""},
+            name="API: log in, step 2 (emailed code)",
             catch_response=True,
         ) as response:
             if response.status_code == 201:
                 self.token = response.json()["token"]
             else:
-                response.failure(f"login failed: {response.status_code} {response.text[:120]}")
+                response.failure(f"code refused: {response.status_code} {response.text[:120]}")
 
     def log_in_to_website(self):
         page = self.client.get("/login/", name="Web: login page")
         match = CSRF.search(page.text)
-        if match:
+        if not match:
+            return
+        since = time.time() - 1
+        response = self.client.post(
+            "/login/",
+            data={"username": self.username, "password": PASSWORD, "csrfmiddlewaretoken": match.group(1)},
+            headers={"Referer": self.host + "/login/"},
+            name="Web: log in, step 1 (password)",
+        )
+        match = CSRF.search(response.text)
+        code = emailed_code(self.username, since)
+        if match and code:
             self.client.post(
-                "/login/",
-                data={"username": self.username, "password": PASSWORD, "csrfmiddlewaretoken": match.group(1)},
-                headers={"Referer": self.host + "/login/"},
-                name="Web: log in",
+                "/login/verify/",
+                data={"code": code, "csrfmiddlewaretoken": match.group(1)},
+                headers={"Referer": self.host + "/login/verify/"},
+                name="Web: log in, step 2 (emailed code)",
                 allow_redirects=False,
             )
 

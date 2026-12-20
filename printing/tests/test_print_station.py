@@ -319,6 +319,9 @@ class PrintStationProgramTests(LiveServerTestCase):
         job = PrintJob.objects.get(print_request=self.requests[0])
         self.assertEqual(job.job_status, PrintJob.STATUS_FAILED)
         self.assertIn("Paper jam", job.failure_reason)
+        # The station reports how many pages came out before the jam (only those are charged).
+        receipt = json.loads(sorted(self.receipts.glob("job-*.json"))[0].read_text())
+        self.assertEqual(job.pages_printed, receipt["sides_printed"])
         self.printer.refresh_from_db()
         self.assertEqual(self.printer.printer_status, Printer.STATUS_ERROR)
         self.assertEqual(PrintJob.objects.get(print_request=self.requests[1]).job_status, PrintJob.STATUS_QUEUED)

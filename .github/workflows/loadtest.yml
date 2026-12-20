@@ -25,6 +25,7 @@ jobs:
       CHAPIFY_DEBUG: "True"
       CHAPIFY_THROTTLE_ANON: "100000/minute"
       CHAPIFY_THROTTLE_USER: "100000/minute"
+      CHAPIFY_LOGIN_CODES_PER_HOUR: "1000"
       USERS: ${{ github.event.inputs.users || '30' }}
       DURATION: ${{ github.event.inputs.duration || '60s' }}
     steps:

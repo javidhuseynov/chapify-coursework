@@ -12,6 +12,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       CHAPIFY_DEBUG: "True"
+      CHAPIFY_LOGIN_CODES_PER_HOUR: "100"
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7

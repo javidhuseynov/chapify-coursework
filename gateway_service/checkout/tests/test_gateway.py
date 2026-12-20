@@ -3,6 +3,7 @@
 import hashlib
 import hmac
 import json
+import re
 from datetime import timedelta
 from unittest import mock
 
@@ -189,7 +190,8 @@ class CheckoutPageTests(GatewayTestCase):
         response = self.pay(self.session_id, number=real_looking, cvc="987")
         self.assertEqual(response.status_code, 400)
         self.assertContains(response, "use one of the test card numbers", status_code=400)
-        page = response.content.decode()
+        # Leave out the random CSRF tokens, which can contain "987" by chance.
+        page = re.sub(r'value="[A-Za-z0-9]{40,}"', "", response.content.decode())
         self.assertNotIn("4111 1111", page)
         self.assertNotIn("987", page)
         self.assertFalse(Payment.objects.exists())
@@ -264,3 +266,83 @@ class WebhookRetryTests(GatewayTestCase):
         event.refresh_from_db()
         self.assertEqual(event.attempts, len(settings.WEBHOOK_RETRY_DELAYS) + 1)
         self.assertIsNone(event.next_attempt_at)
+
+
+class AuthorizationHoldTests(GatewayTestCase):
+    """capture_method "manual": the amount is reserved, then captured in part or released."""
+
+    def setUp(self):
+        self.session_id = self.new_session(capture_method="manual", amount="1.00")["id"]
+
+    def post(self, path, data=None, key=KEY):
+        return self.client.post(
+            f"/v1/checkout/sessions/{self.session_id}/{path}",
+            data=json.dumps(data or {}),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {key}",
+        )
+
+    def test_payer_sees_a_hold_and_the_card_is_only_authorised(self):
+        page = self.client.get(f"/pay/{self.session_id}/")
+        self.assertContains(page, "reserved")
+        self.assertContains(page, "Authorise 1.00 EUR")
+
+        response = self.pay(self.session_id)
+        self.assertEqual(response.status_code, 302)  # back to the merchant
+        session = CheckoutSession.objects.get()
+        self.assertEqual(session.status, CheckoutSession.STATUS_AUTHORIZED)
+        self.assertIsNotNone(session.authorization_expires_at)
+        body = json.loads(self.sent[0].args[0].data)
+        self.assertEqual(body["type"], "checkout.session.completed")
+        self.assertEqual(body["data"]["object"]["payment_status"], "authorized")
+
+    def test_partial_capture_releases_the_rest(self):
+        self.pay(self.session_id)
+        response = self.post("capture", {"amount": "0.30"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            (response.json()["status"], response.json()["payment_status"], response.json()["amount_captured"]),
+            ("complete", "paid", "0.30"),
+        )
+        self.assertEqual(CheckoutSession.objects.get().amount_released, __import__("decimal").Decimal("0.70"))
+
+        self.assertEqual(self.post("capture", {"amount": "0.30"}).status_code, 200)  # repeating is harmless
+        self.assertEqual(self.post("capture", {"amount": "0.50"}).status_code, 409)  # a second, different capture
+        self.assertEqual(self.post("release").status_code, 409)
+
+    def test_capture_limits_and_api_key(self):
+        self.pay(self.session_id)
+        self.assertEqual(self.post("capture", {"amount": "1.01"}).status_code, 400)
+        self.assertEqual(self.post("capture", {"amount": "0.00"}).status_code, 400)
+        self.assertEqual(self.post("capture", {"amount": "abc"}).status_code, 400)
+        self.assertEqual(self.post("capture", {"amount": "0.30"}, key="wrong").status_code, 401)
+
+    def test_release_charges_nothing(self):
+        self.pay(self.session_id)
+        response = self.post("release")
+        self.assertEqual((response.status_code, response.json()["status"]), (200, "released"))
+        self.assertEqual(self.post("release").status_code, 200)
+        self.assertEqual(self.post("capture", {"amount": "0.30"}).status_code, 409)
+
+    def test_open_or_charged_sessions_cannot_be_captured(self):
+        self.assertEqual(self.post("capture", {"amount": "0.30"}).status_code, 409)  # not paid yet
+        automatic = self.new_session(merchant_reference="6f1c2c1e-0000-4000-8000-000000000002")["id"]
+        self.pay(automatic)
+        self.session_id = automatic
+        self.assertEqual(self.post("capture", {"amount": "1.00"}).status_code, 409)  # charged at once
+
+    def test_uncaptured_hold_expires(self):
+        self.pay(self.session_id)
+        CheckoutSession.objects.update(authorization_expires_at=timezone.now() - timedelta(seconds=1))
+        response = self.client.get(f"/v1/checkout/sessions/{self.session_id}", HTTP_AUTHORIZATION=f"Bearer {KEY}")
+        self.assertEqual(response.json()["status"], "released")
+
+    def test_held_reference_cannot_be_paid_again(self):
+        self.pay(self.session_id)
+        self.assertEqual(self.create(capture_method="manual", amount="1.00").status_code, 409)
+
+    def test_unknown_capture_method_is_refused(self):
+        self.assertEqual(
+            self.create(merchant_reference="6f1c2c1e-0000-4000-8000-000000000003", capture_method="later").status_code,
+            400,
+        )

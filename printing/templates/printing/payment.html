@@ -16,17 +16,20 @@
     {% if print_request.status == "PAYMENT_REJECTED" %}
       <div class="notice notice-error">Your last payment was declined by the payment provider. You can try again or cancel the request.</div>
     {% endif %}
+    {% if printer_problem %}
+      <div class="notice notice-warning" role="alert">{{ printer_problem }} Payment is possible again as soon as the printer is ready; reload this page to check. You can also change the settings and choose another printer.</div>
+    {% endif %}
     {% include "printing/partials/slip_full.html" %}
     <form method="post" class="btn-row section">
       {% csrf_token %}
-      <button type="submit" class="btn btn-primary btn-lg">{% if print_request.status == "PAYMENT_REJECTED" %}Try payment again{% else %}Pay {{ print_request.total_price }} EUR{% endif %}</button>
+      <button type="submit" class="btn btn-primary btn-lg"{% if printer_problem %} disabled{% endif %}>{% if print_request.status == "PAYMENT_REJECTED" %}Try payment again{% else %}Pay {{ print_request.total_price }} EUR{% endif %}</button>
       <a class="btn" href="{% url 'edit_print_request' print_request.id %}">Change settings</a>
       <a class="btn btn-quiet" href="{% url 'cancel_print_request' print_request.id %}">Cancel request</a>
     </form>
   </div>
   <aside class="sheet">
     <h3>About your payment</h3>
-    <p class="small muted">Card details are entered only on the payment provider's page; Chapify never receives them. Printing starts only after the provider confirms the payment.</p>
+    <p class="small muted">Card details are entered only on the payment provider's page; Chapify never receives them. Printing starts only after the provider confirms the payment. The amount is only reserved on your card and is charged when the request is finished, only for what you receive.</p>
     <p class="small muted">Until you pay, you can still change the settings or cancel. Unpaid requests are cancelled automatically after 24 hours.</p>
   </aside>
 </div>

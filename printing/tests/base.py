@@ -1,10 +1,12 @@
 import io
 import shutil
 import tempfile
+import re
 from urllib.parse import parse_qs, urlsplit
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.core import mail
 from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
@@ -75,6 +77,14 @@ def registration_data(username="newbie", seconds_ago=30, **overrides):
     return data
 
 
+def last_login_code(to=None):
+    """The 6-digit code in the newest login-code email (optionally sent to ``to``)."""
+    for message in reversed(mail.outbox):
+        if message.subject.startswith("Your Chapify login code") and (to is None or to in message.to):
+            return re.search(r"\b(\d{6})\b", message.body).group(1)
+    raise AssertionError("No login code was emailed.")
+
+
 def query_param(url, name):
     return parse_qs(urlsplit(url).query)[name][0]
 
@@ -124,6 +134,26 @@ class ChapifyTestCase(TestCase):
                 return services.finish_print_job(job, success, "" if success else reason)
 
         return None
+
+    def login_with_code(self, username, password=PASSWORD, client=None, follow=False, **extra):
+        """Web login in two steps: password, then the emailed code. Returns the final response."""
+        client = client or self.client
+        response = client.post("/login/", {"username": username, "password": password, **extra})
+        assert response.status_code == 302 and response["Location"].endswith("/login/verify/"), response
+        return client.post("/login/verify/", {"code": last_login_code()}, follow=follow)
+
+    def api_token_for(self, username, password=PASSWORD, name="tests"):
+        """API login in two steps; returns the raw token."""
+        from rest_framework.test import APIClient
+
+        api = APIClient()
+        first = api.post("/api/auth/token/", {"username": username, "password": password, "name": name}, format="json")
+        assert first.status_code == 202, first.content
+        second = api.post(
+            "/api/auth/token/verify/", {"challenge": first.json()["challenge"], "code": last_login_code()}, format="json"
+        )
+        assert second.status_code == 201, second.content
+        return second.json()["token"]
 
     def printer_id(self):
         """Id of a public printer (the migrations create one) for print settings forms."""

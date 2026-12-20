@@ -69,11 +69,7 @@ class AuthenticationTests(ChapifyTestCase):
 
     def test_token_authentication(self):
         self.make_user()
-        response = self.client.post(
-            "/api/auth/token/", {"username": "alice", "password": "Str0ng-test-pass!"}
-        )
-        self.assertEqual(response.status_code, 201)
-        token = response.json()["token"]
+        token = self.api_token_for("alice")
 
         self.client.logout()
         response = self.client.get("/api/my/requests/", HTTP_AUTHORIZATION=f"Token {token}")

@@ -19,13 +19,13 @@ class EntryAndRoleRoutingTests(ChapifyTestCase):
 
     def test_user_lands_on_print_home(self):
         self.make_user()
-        response = self.client.post(reverse("login"), {"username": "alice", "password": PASSWORD}, follow=True)
+        response = self.login_with_code("alice", follow=True)
         self.assertEqual(response.request["PATH_INFO"], reverse("home"))
         self.assertContains(response, "Print a document")
 
     def test_admin_lands_on_operations_overview(self):
         self.make_admin()
-        response = self.client.post(reverse("login"), {"username": "admin", "password": PASSWORD}, follow=True)
+        response = self.login_with_code("admin", follow=True)
         self.assertEqual(response.request["PATH_INFO"], reverse("admin_dashboard"))
         self.assertContains(response, "Print queue")
 

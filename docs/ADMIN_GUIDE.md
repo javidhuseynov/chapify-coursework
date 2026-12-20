@@ -55,9 +55,13 @@ times, the scan, every payment attempt and the full list of recorded events for 
 
 ### Printing a failed job again
 
-A failed job keeps its document for 24 hours. In **Failed jobs** press **Print again**: the job
-goes back to the queue and the request to *Payment confirmed*. This is refused when the file has
-already been deleted. Payments are not refunded automatically.
+Payments are authorisation holds: when a job fails, the customer is charged only for the pages the
+print station reported as printed and the rest is released. The customer prints the remaining
+pages themselves (**Print the remaining pages** on their request page), so **Print again** is not
+offered for such a job. It is still available for a failed job that was charged in full (payments
+made before holds existed): the job goes back to the queue and the request to *Payment confirmed*.
+This is refused when the file has already been deleted. The request details page shows how many
+pages were printed and how much was charged and released.
 
 ## 3. Users
 

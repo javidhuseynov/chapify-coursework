@@ -3,7 +3,11 @@
 Assumes: server on http://127.0.0.1:8000, `seed_demo --password Demo-pass-2026` run on an empty database.
 """
 
+import email
+import re
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
@@ -14,6 +18,7 @@ from printing.sample_pdf import numbered_pdf  # noqa: E402  (no Django needed)
 BASE = "http://127.0.0.1:8000"
 GATEWAY = "http://127.0.0.1:8001"
 PASSWORD = "Demo-pass-2026"
+OUTBOX = Path(__file__).resolve().parents[2] / "outbox"  # emails saved by the server (no SMTP in CI)
 OUT = Path(sys.argv[1] if len(sys.argv) > 1 else "screenshots")
 OUT.mkdir(parents=True, exist_ok=True)
 
@@ -31,11 +36,45 @@ def shoot(page, name, url=None):
     print("saved", name)
 
 
-def login(page, username):
+def printers_report_ready():
+    """Stand in for the printer hub (not started here): switched-on printers report AVAILABLE.
+
+    Chapify takes no payment for a printer that is offline or reports a problem, and no
+    station is running yet in this part of the run. Queued jobs are printed later by the
+    real print station started in the workflow.
+    """
+    code = (
+        "from printing.models import Printer; "
+        "print(Printer.objects.filter(is_on=True, station_key_hash='').update(printer_status='AVAILABLE', reported_status='AVAILABLE'))"
+    )
+    subprocess.run([sys.executable, "manage.py", "shell", "-c", code], check=True, cwd=Path(__file__).resolve().parents[2])
+
+
+def login_code(since):
+    """The newest login code emailed after ``since`` (read from the server's outbox folder)."""
+    for _ in range(50):
+        files = sorted((path for path in OUTBOX.glob("*.eml") if path.stat().st_mtime >= since), key=lambda p: p.stat().st_mtime)
+        for path in reversed(files):
+            subject = email.message_from_bytes(path.read_bytes())["Subject"] or ""
+            match = re.search(r"login code: (\d{6})", subject)
+            if match:
+                return match.group(1)
+        time.sleep(0.2)
+    raise RuntimeError("No login code arrived in " + str(OUTBOX))
+
+
+def login(page, username, shot=None):
+    """Two-factor login: password, then the 6-digit code from the email."""
     page.goto(BASE + "/login/")
     page.fill("#id_username", username)
     page.fill("#id_password", PASSWORD)
+    since = time.time() - 1
     page.press("#id_password", "Enter")
+    page.wait_for_selector("#id_code")
+    if shot:
+        shoot(page, shot)
+    page.fill("#id_code", login_code(since))
+    page.press("#id_code", "Enter")
     page.wait_for_load_state("networkidle")
 
 
@@ -63,11 +102,12 @@ def run(browser, prefix, viewport):
         page.click("text=Switch all on")
         page.wait_for_load_state("networkidle")
         context.clear_cookies()
+        printers_report_ready()
 
     shoot(page, f"{prefix}01-login", "/login/")
     shoot(page, f"{prefix}02-register", "/register/")
 
-    login(page, "demo_student")
+    login(page, "demo_student", shot=f"{prefix}01b-login-code")
     shoot(page, f"{prefix}03-user-home")
     shoot(page, f"{prefix}04-history", "/history/")
     shoot(page, f"{prefix}05-request-completed", "/status/1/")

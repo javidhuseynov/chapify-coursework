@@ -146,11 +146,20 @@ python manage.py migrate
 and in `.env` set `CHAPIFY_DATABASE_URL=postgresql://chapify:<your-db-password>@localhost:5432/chapify`.
 Remove the line (or leave it empty) to return to SQLite. CI runs the whole test suite on both.
 
-### Organisation confirmation emails
+### Emails: login codes, scans, organisation links
 
-Joining an organisation needs a link sent by email. Without SMTP settings the email is printed
-in the Chapify server window: copy the link from there into the browser. For real emails set
-`CHAPIFY_EMAIL_HOST` and the other `CHAPIFY_EMAIL_*` values in `.env`.
+Every login needs a 6-digit code sent by email (two-factor authentication), a paid scan is
+emailed as a PDF, and joining an organisation needs a link sent by email. Without SMTP settings
+no email leaves the computer: each one is saved as an `.eml` file in the `outbox` folder (open it
+with Outlook or Windows Mail, attachments included), and its text, for example the login code, is
+printed in the **Chapify server window**. For real emails set `CHAPIFY_EMAIL_HOST` and the other
+`CHAPIFY_EMAIL_*` values in `.env` (Gmail: `smtp.gmail.com`, port 587, TLS, your Gmail address and a
+Google *app password*).
+
+The `seed_demo` accounts have made-up addresses. For the local demonstration set
+`CHAPIFY_DEMO_LOGIN_CODE=<6 digits of your choice>` in `.env`: those accounts then receive no email
+and log in with that code. It works only with `DEBUG` on and only for `CHAPIFY_DEMO_ACCOUNTS`
+(Chapify refuses to start with it when `DEBUG` is off); every other account gets a real code.
 
 ---
 
@@ -161,6 +170,9 @@ Optional: fill the database first with `python manage.py seed_demo --password <c
 `demo_student` (Vilnius University member), `demo_student2` (regular customer), `demo_worker`
 (company employee) and requests in every state).
 
+Logging in takes two steps: username and password, then the 6-digit code from the email. In the
+demo the code is printed in the *Chapify - port 8000* window (and saved in `outbox`).
+
 1. Start everything with `start_demo.bat`. Log in as `demo_admin`, open **Printers** and press
    *Turn on* next to *Library Printer 1* (or *Switch all on*). It becomes *Available*.
 2. Log in as `demo_student` (a Vilnius University member, so Library Printer 1 is in the list) and
@@ -170,14 +182,23 @@ Optional: fill the database first with `python manage.py seed_demo --password <c
    such as `1-3, 5` (the document is shown next to the settings), copies, color, paper size and
    sides; the price estimate updates as you choose.
 4. On the payment page press **Pay**. The browser goes to the Chapify Pay checkout (port 8001).
-5. Pay with test card `4242 4242 4242 4242` (any name, future date, 3 digits), or with
-   `4000 0000 0000 9995` to see a declined payment and the retry path.
+5. Authorise test card `4242 4242 4242 4242` (any name, future date, 3 digits), or use
+   `4000 0000 0000 9995` to see a declined payment and the retry path. The amount is only
+   **reserved** on the card at this point.
 6. Back in Chapify, the request is *Payment confirmed* and the print job *Queued*.
 7. The print station takes the job within a few seconds: its window shows the progress, paper and
-   toner. Tick *Jam the next job* to demonstrate a failure, then *Clear jam* and **Print again**.
-8. The user's request becomes *Completed* (or *Failed*); the uploaded file has been deleted.
-9. **Audit log** in Chapify shows every step; the gateway's dashboard
-   (http://127.0.0.1:8001/dashboard/) shows the payment and the webhook delivery.
+   toner. When it finishes, Chapify charges the reserved amount.
+8. The user's request becomes *Completed*; the uploaded file has been deleted.
+9. Paper jam: tick *Jam the next job* in a print station window (separate station:
+   `python -m print_station`), print a request, and open it as the user. It says, for example,
+   *8 of 10 pages were printed*: only those 8 pages are charged and the rest of the reserved amount
+   is released. **Print the remaining 2 pages** creates a new request for exactly those pages
+   (continuing where the printer stopped). It cannot be paid while the printer still reports the
+   jam: the payment page says why and the Pay button is disabled. *Clear jam* lets the station
+   print again, and the payment is possible within a few seconds.
+10. **Audit log** in Chapify shows every step (login codes, payment charged or released); the
+   gateway's dashboard (http://127.0.0.1:8001/dashboard/) shows the hold, the captured amount and
+   the webhook delivery.
 
 Scanning a paper document (the printer needs a connected print station):
 
@@ -188,8 +209,10 @@ Scanning a paper document (the printer needs a connected print station):
 3. The user's page moves on to the scan settings: **Digital copy (PDF)**, **Printed copies**, or
    both, and which pages. The price is 0.05 EUR per scanned page plus normal printing.
 4. Pay as above. The Chapify Pay page lists the scan fee and the print fee separately.
-5. A digital copy can be downloaded at once (only the selected pages) for 24 hours; printed copies
-   come out of the printer that scanned the document.
+5. A digital copy is emailed to the user's address as a PDF (only the selected pages) and can also
+   be downloaded for 24 hours; printed copies come out of the printer that scanned the document.
+   The address is verified by the login code, so a scan is never sent to an address the user does
+   not control.
 
 ## 3. Request lifecycle
 
@@ -200,15 +223,18 @@ Scanning a paper document (the printer needs a connected print station):
 | PAYMENT_REJECTED | AWAITING_PAYMENT | user pays again |
 | AWAITING_PAYMENT / PAYMENT_REJECTED | CANCELLED | user cancels, or not paid within the retention period |
 | PAYMENT_CONFIRMED | COMPLETED | print job completed |
-| PAYMENT_CONFIRMED | FAILED | print job failed |
-| FAILED | PAYMENT_CONFIRMED | administrator retries the job |
+| PAYMENT_CONFIRMED | FAILED | print job failed (only the printed pages are charged) |
+| FAILED | PAYMENT_CONFIRMED | administrator retries the job (only if it was charged in full) |
 
 Any other change is refused (`printing/services.py`, `ALLOWED_TRANSITIONS`).
 
 A request for a **digital copy only** (scans) has no print job: `PAYMENT_CONFIRMED -> COMPLETED` happens
 as soon as the payment is confirmed.
 
-Print jobs: `QUEUED -> IN_PROGRESS -> COMPLETED | FAILED` (an administrator can re-queue a failed job).
+Print jobs: `QUEUED -> IN_PROGRESS -> COMPLETED | FAILED`. A failed job records how many pages came
+out before the failure (`pages_printed`, reported by the print station). The customer then prints the
+remaining pages as a new request (`remainder_of` links it to the failed one); an administrator can
+re-queue only a failed job that was charged in full (payments made before holds existed).
 The uploaded file is deleted when the request is `COMPLETED` or `CANCELLED`; a `FAILED` request, and a
 request with a digital copy, keep it for the retention period (retry, download).
 
@@ -239,6 +265,15 @@ Details and a sequence diagram: [gateway_service/README.md](gateway_service/READ
    currency match. Status changes are atomic conditional updates; a repeated webhook is a
    duplicate; a database constraint allows at most one confirmed payment per request.
 6. Refused notifications are written to the audit log (`PAYMENT_NOTIFICATION_REFUSED`).
+7. **Hold, then charge what was delivered** (`printing/settlement.py`). The checkout is created with
+   `capture_method=manual`, so the card is only authorised: the amount is reserved, not charged.
+   When the request ends, Chapify decides once how much to take and records it
+   (`amount_to_capture`): everything if all pages were printed (or for a digital copy only), the
+   scan fee plus the printed pages after a jam (e.g. 8 of 10 pages: 0.80 of 1.00 EUR), nothing if no
+   page came out. It then asks the gateway to **capture** that amount (the rest of the hold is
+   released) or to **release** the whole hold. If the gateway cannot be reached, the payment stays
+   `HELD` with its decided amount and is settled later by the printer hub and `cleanup_documents`.
+   Uncaptured holds expire at the gateway after 7 days. Audit event: `PAYMENT_SETTLED`.
 
 No endpoint lets a user confirm a payment. With `CHAPIFY_PAYMENT_GATEWAY=stripe` the same flow
 uses Stripe Checkout in **test mode**: `CHAPIFY_STRIPE_SECRET_KEY` must be a `sk_test_` key (live
@@ -246,6 +281,13 @@ keys are refused at start-up and live-mode events are rejected) and `CHAPIFY_STR
 is the signing secret, for example from `stripe listen --forward-to 127.0.0.1:8000/payments/webhook/`.
 The Stripe adapter is covered by tests with Stripe's documented formats; it has not yet been run
 against a live Stripe test account.
+
+**Two-factor login** (`printing/two_factor.py`): after the password, every login, on the website
+and for API tokens, needs a 6-digit code sent to the account's email address. The code is random,
+valid for 10 minutes, can be used once and only its HMAC is stored; 5 wrong codes end the attempt
+and count towards the lockout; at most 10 codes per account per hour are sent. The Django admin
+login redirects to Chapify's login, so it cannot skip the code. Entering a code also verifies the
+email address (needed before scans are emailed).
 
 Other protections: login lockout after 5 failed attempts per username + IP for 15 minutes (web
 and API), sessions expire after 8 hours or at browser close, Chapify refuses to start with
@@ -306,7 +348,8 @@ Users see and revoke their signed-in apps on the **Account** page.
 
 | Method | Endpoint | Purpose |
 |---|---|---|
-| POST | `/api/auth/token/` | Log in: `username`, `password`, optional `name` (e.g. `Chapify mobile`). Returns the token once, with `expires_at` |
+| POST | `/api/auth/token/` | Log in, step 1: `username`, `password`, optional `name` (e.g. `Chapify mobile`). Emails a 6-digit code; returns `challenge` (HTTP 202) |
+| POST | `/api/auth/token/verify/` | Log in, step 2: `challenge` and `code`. Returns the token once, with `expires_at` |
 | POST | `/api/auth/token/revoke/` | Log out: revoke the token used for this request |
 | GET | `/api/auth/tokens/` | List own active tokens |
 | DELETE | `/api/auth/tokens/<id>/` | Revoke one own token |
@@ -318,6 +361,7 @@ Users see and revoke their signed-in apps on the **Account** page.
 | POST | `/api/requests/<id>/payment/` | Start a payment; returns `checkout_url` for the payer |
 | POST | `/api/requests/<id>/cancel/` | Cancel an unpaid request |
 | GET | `/api/requests/<id>/digital-copy/` | Download the paid digital copy (PDF of the selected pages) |
+| POST | `/api/requests/<id>/print-remaining/` | After a jam: new request for exactly the pages that were not printed |
 | GET | `/api/scanners/` | Printers that can scan |
 | POST | `/api/scans/create/` | Ask to scan at a printer: `printer` (id) |
 | GET | `/api/my/scans/` | Own scan requests; a `SCANNED` one carries its `document` |
@@ -330,6 +374,7 @@ Command Prompt examples (`curl` is built into Windows; placeholders in `<...>`):
 
 ```bat
 curl -X POST http://127.0.0.1:8000/api/auth/token/ -d "username=<user>" -d "password=<password>"
+curl -X POST http://127.0.0.1:8000/api/auth/token/verify/ -d "challenge=<challenge>" -d "code=<code-from-email>"
 curl -H "Authorization: Token <token>" -F "file=@report.pdf" -F "copies=2" -F "color_mode=BW" -F "paper_format=A4" -F "duplex_mode=ONE_SIDED" http://127.0.0.1:8000/api/requests/create/
 curl -H "Authorization: Token <token>" -X POST http://127.0.0.1:8000/api/requests/<id>/payment/
 ```
@@ -367,9 +412,10 @@ the `ci-screenshots` branch.
 Test modules: `printing/tests/` (pricing and webhook signatures, workflow rules, payments through
 a fake gateway, Stripe adapter, API tokens and OpenAPI, print queue and retention, print stations
 including the real station program against a live test server, page selection, document preview,
-scanning and digital copies, access control, security headers), `print_station/tests/` (simulated
+scanning and digital copies, access control, security headers, two-factor login, payment holds
+and partial capture, remaining pages after a jam, emailed scans), `print_station/tests/` (simulated
 printer and scanner), `gateway_service/checkout/tests/` (gateway API, line items, card page,
-webhook signing and retries).
+webhook signing and retries, holds with capture and release).
 
 ## 9. Project structure
 
@@ -383,6 +429,8 @@ printing/             Chapify application
   services.py         workflow rules: status transitions, payments, print jobs, scans, digital copies, retention
   payment_gateways.py gateway clients (Chapify Pay, Stripe test mode), webhook signature check
   payments.py         payment flow: checkout, return, webhook
+  settlement.py       hold -> charge what was delivered (partial capture after a jam) or release
+  two_factor.py       login codes sent by email (web and API); email_backend.py: outbox for the demo
   stations.py         print stations: keys, heartbeats, job hand-out, watchdog
   printer_api.py      printer API for print stations
   api_tokens.py       expiring, revocable API tokens; api_auth.py: token endpoints

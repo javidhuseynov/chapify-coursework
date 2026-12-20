@@ -184,9 +184,22 @@ class PrinterHub:
         try:
             while True:
                 self.sync()
+                self._settle_pending()
                 time.sleep(check_every)
         finally:
             self.stop()
+
+    def _settle_pending(self):
+        """Retry charging or releasing payments whose gateway call failed earlier."""
+        from . import settlement
+
+        try:
+            settled = settlement.settle_pending()
+        except Exception as error:  # the hub must keep the printers running
+            self.log(f"Settling payments failed: {error}")
+            return
+        if settled:
+            self.log(f"Settled {settled} payment(s) after an earlier gateway error.")
 
     def step(self):
         """Without threads: one work cycle of every station (heartbeat, scans, one job)."""

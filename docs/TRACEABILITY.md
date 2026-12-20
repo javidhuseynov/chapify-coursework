@@ -33,6 +33,9 @@ Links every functional (FR) and non-functional (NFR) requirement from the thesis
 | FR-17 | Output choice for scans: digital copy, printed copies or both | `PrintRequest.output`, `services.digital_copy` (selected pages only), `views.download_digital_copy`, `/api/requests/<id>/digital-copy/`; digital-only requests complete on payment; files kept for the retention period | `test_scanning_and_pages.DigitalCopyTests.*`, `…ScanApiTests.test_scan_and_order_a_digital_copy_through_the_api` | Met |
 | FR-18 | Organisations and customer types (regular / organisational) | `Organization`, `OrganizationDomain`, `Profile.organization`; `organizations.organization_for_email`, signed membership link (`membership_token`, `confirm_membership`), leave/remove; admin page `admin_organizations` | `test_organizations.MembershipTests.*`, `…AdminOrganizationTests.*`, `…DomainTests.*` | Met (confirmation email printed to the console unless SMTP is configured) |
 | FR-19 | Multi-site printers: country, city, public or organisation printer; user chooses the printer | `Printer.country/city/organization`, `PrintRequest.printer`, `organizations.printers_for`, `services.check_printer`, routing in `_queue_print_job` / `_claimable_jobs`; `GET /api/printers/`; scans limited to usable printers | `test_organizations.PrinterAccessTests.*`, `…JobRoutingTests.*`, `…ScanAccessTests.*`, `…BalticDemoDataTests.*` | Met (simulated printers) |
+| FR-21 | Two-factor login (email code) for the website and API tokens | `two_factor` (`send_code`, `check_code`), `LoginChallenge`, `views.login_verify`, `api_auth.verify_token_code`; Django admin login redirected to Chapify's | `test_two_factor.*` | Met |
+| FR-22 | Charge only what was delivered (hold, then partial capture) and print the remaining pages after a jam | `settlement` (`decide`, `settle`, `charge_for_pages`), gateway `capture`/`release` (Chapify Pay `capture_method=manual`, Stripe manual capture), `PrintJob.pages_printed`, `services.create_remainder_request` | `test_payment_holds.*`, `checkout.tests.test_gateway.AuthorizationHoldTests.*` | Met |
+| FR-23 | Paid scan emailed to the user's verified address | `services.email_digital_copy`, `Profile.email_is_verified` | `test_payment_holds.DigitalCopyHoldAndEmailTests.*` | Met |
 | FR-20 | Printer management from Chapify: switch printers on/off, automatic pairing, request details | `Printer.is_on`, `services.set_printer_power`, `stations.record_heartbeat` (off = offline), printer hub (`printer_hub.PrinterHub`, `run_printer_hub`); `request_details.explain`, `views.admin_request_detail` | `test_power_hub_and_details.PrinterPowerTests.*`, `…PrinterHubTests.*` (real stations against a live server), `…RequestDetailTests.*` | Met (simulated devices) |
 
 ## Non-functional requirements
@@ -68,6 +71,11 @@ Links every functional (FR) and non-functional (NFR) requirement from the thesis
 | Accessing another user's data (IDOR) | Ownership filter on every query | `test_access_control.ObjectOwnershipTests.*` |
 | Privilege escalation | Single admin rule (`Profile.role`) for pages and API | `test_access_control.AdministratorAccessTests.*`, `test_admin_management.RoleManagementTests.test_normal_user_cannot_manage_accounts` |
 | Password guessing | Lockout per username + IP (web and API) | `test_login_protection.LoginLockoutTests.*` |
+| Stolen password | Second factor: one-time 6-digit code emailed after the password (web and API), 10 minutes, single use, HMAC stored, 5 attempts, 10 codes per hour | `test_two_factor.*` |
+| Bypassing two-factor through the Django admin | `/admin/login/` redirects to Chapify's two-step login | `test_two_factor.WebLoginTests.test_django_admin_uses_the_chapify_login` |
+| Scan emailed to someone else's address | Emailed only to an address verified by a login code; changing the address removes the verification | `test_payment_holds.DigitalCopyHoldAndEmailTests.test_unverified_address_gets_no_email`, `test_two_factor.WebLoginTests.test_changed_address_is_no_longer_verified` |
+| Paying for a job the printer cannot print | Before a request is created or paid, the chosen printer must be on and connected, with no reported error (e.g. paper jam), enough paper for the job and toner (`services.printer_problem`) | `test_payment_holds.PrinterReadinessTests.*` |
+| Customer charged for pages never printed | Authorisation hold; amount decided once from the pages the station reports, capped at the paid amount; rest released | `test_payment_holds.SettlementTests.*` |
 | Blocked account still in use | `is_active` sync, sessions end, API tokens revoked | `test_admin_management.AccountBlockingTests.*` |
 | Malicious or fake uploads | PDF signature, parser, size and page limits | `test_documents.InspectDocumentTests.*` |
 | Documents kept longer than needed | Deletion on completion/cancel, retention command (also expires scans and old digital copies) | `test_printing_and_retention.RetentionTests.*`, `test_scanning_and_pages.DigitalCopyTests.test_retention_deletes_digital_copies_after_the_retention_period`, `…ScanRequestTests.test_retention_expires_scans_nobody_did` |
@@ -91,7 +99,11 @@ Links every functional (FR) and non-functional (NFR) requirement from the thesis
   webhooks; a pull-based print agent), so a real provider (Stripe test mode is implemented) or a
   real printer driver could replace them. The Stripe adapter has not been run against a live
   Stripe test account.
-- No refunds: a payment confirmed for a job that finally fails is not refunded automatically.
+- Refunds after capture are not implemented: the hold means nothing is charged until the request
+  ends, so they are not needed for jams, but a complaint after printing (e.g. bad print quality)
+  is handled outside Chapify. The number of printed pages comes from the print station's report.
+- Login codes are sent by email; without an SMTP server they are saved in the `outbox` folder and
+  shown in the server window (demo). There is no authenticator-app or SMS option.
 - Scanning is simulated: the operator chooses a PDF file at the print station that stands for the
   paper. Scans are PDF only (no image formats) and limited to 5 MB like uploads.
 - The previews use the browser's built-in PDF viewer; a browser without one offers the file for

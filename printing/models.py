@@ -98,6 +98,15 @@ class Profile(models.Model):
         Organization, on_delete=models.SET_NULL, null=True, blank=True, related_name="members"
     )
     organization_joined_at = models.DateTimeField(null=True, blank=True)
+    # Set when the user first entered a login code sent to their email, which
+    # proves that the address is theirs. Reset when the address changes.
+    # Digital copies are emailed only to a verified address.
+    email_verified_at = models.DateTimeField(null=True, blank=True)
+    email_verified_address = models.EmailField(blank=True, default="")
+
+    def email_is_verified(self):
+        email = (self.user.email or "").strip().lower()
+        return bool(email) and self.email_verified_at is not None and self.email_verified_address.lower() == email
 
     @property
     def is_admin(self):
@@ -257,6 +266,11 @@ class PrintRequest(models.Model):
     total_price = models.DecimalField(max_digits=8, decimal_places=2, default=0.00)
     created_at = models.DateTimeField(default=timezone.now)
     updated_at = models.DateTimeField(auto_now=True)
+    # Set on a request that prints the pages a failed (e.g. jammed) request
+    # did not print.
+    remainder_of = models.ForeignKey(
+        "self", on_delete=models.SET_NULL, null=True, blank=True, related_name="remainders"
+    )
 
     # Requests in these states can still be edited, paid or cancelled.
     OPEN_STATUSES = (STATUS_AWAITING_PAYMENT, STATUS_PAYMENT_REJECTED)
@@ -346,6 +360,36 @@ class PaymentTransaction(models.Model):
     checkout_url = models.URLField(max_length=1000, blank=True, default="")
     session_expires_at = models.DateTimeField(null=True, blank=True)
 
+    # What happened to the money after the payment was confirmed
+    # (printing/settlement.py). With a hold, the gateway only reserves the
+    # amount; Chapify takes the cost of what was actually delivered when the
+    # job ends and releases the rest.
+    SETTLEMENT_NONE = ""
+    SETTLEMENT_HELD = "HELD"
+    SETTLEMENT_CAPTURED = "CAPTURED"
+    SETTLEMENT_RELEASED = "RELEASED"
+
+    SETTLEMENT_CHOICES = [
+        (SETTLEMENT_NONE, "Not confirmed"),
+        (SETTLEMENT_HELD, "Amount reserved (hold)"),
+        (SETTLEMENT_CAPTURED, "Charged"),
+        (SETTLEMENT_RELEASED, "Released, nothing charged"),
+    ]
+
+    settlement = models.CharField(max_length=10, choices=SETTLEMENT_CHOICES, blank=True, default=SETTLEMENT_NONE)
+    # Amount Chapify decided to take from the hold; set once, when the job ends.
+    amount_to_capture = models.DecimalField(max_digits=8, decimal_places=2, null=True, blank=True)
+    captured_amount = models.DecimalField(max_digits=8, decimal_places=2, null=True, blank=True)
+    settled_at = models.DateTimeField(null=True, blank=True)
+
+    @property
+    def released_amount(self):
+        if self.settlement == self.SETTLEMENT_RELEASED:
+            return self.amount
+        if self.settlement == self.SETTLEMENT_CAPTURED and self.captured_amount is not None:
+            return self.amount - self.captured_amount
+        return None
+
     class Meta:
         constraints = [
             models.UniqueConstraint(
@@ -389,6 +433,8 @@ class Printer(models.Model):
     printer_status = models.CharField(max_length=20, choices=STATUS_CHOICES, default=STATUS_OFFLINE)
     # The last status the station itself reported (used when the printer is switched on).
     reported_status = models.CharField(max_length=20, choices=STATUS_CHOICES, blank=True, default="")
+    # The station's explanation of its last status, e.g. "Paper jam: remove the jammed paper".
+    status_message = models.CharField(max_length=200, blank=True, default="")
 
     # Print station (separate application, see print_station/). Every printer
     # prints through its station, which receives jobs through the printer API.
@@ -441,6 +487,14 @@ class PrintJob(models.Model):
     started_at = models.DateTimeField(null=True, blank=True)
     completed_at = models.DateTimeField(null=True, blank=True)
     failure_reason = models.CharField(max_length=255, blank=True, default="")
+    # Pages (printed sides) that came out of the printer, as reported by the
+    # print station. Equal to the total when the job completes; after a jam
+    # only these pages are charged.
+    pages_printed = models.PositiveIntegerField(default=0)
+
+    @property
+    def total_pages(self):
+        return self.print_request.document_pages * self.print_request.settings.copies
 
     def __str__(self):
         return f"Print job for request #{self.print_request.id}: {self.job_status}"
@@ -516,6 +570,9 @@ class AuditLog(models.Model):
     EVENT_SCAN_CANCELLED = "SCAN_CANCELLED"
     EVENT_DIGITAL_COPY_DOWNLOADED = "DIGITAL_COPY_DOWNLOADED"
     EVENT_ORGANIZATION = "ORGANIZATION"
+    EVENT_LOGIN_CODE_SENT = "LOGIN_CODE_SENT"
+    EVENT_PAYMENT_SETTLED = "PAYMENT_SETTLED"
+    EVENT_DIGITAL_COPY_EMAILED = "DIGITAL_COPY_EMAILED"
 
     EVENT_CHOICES = [
         (EVENT_LOGIN_SUCCESS, "Login success"),
@@ -545,6 +602,9 @@ class AuditLog(models.Model):
         (EVENT_SCAN_CANCELLED, "Scan cancelled or expired"),
         (EVENT_DIGITAL_COPY_DOWNLOADED, "Digital copy downloaded"),
         (EVENT_ORGANIZATION, "Organisation membership or management"),
+        (EVENT_LOGIN_CODE_SENT, "Login code sent (two-factor)"),
+        (EVENT_PAYMENT_SETTLED, "Payment charged or released"),
+        (EVENT_DIGITAL_COPY_EMAILED, "Digital copy emailed"),
     ]
 
     user = models.ForeignKey(
@@ -597,3 +657,39 @@ class ApiToken(models.Model):
 
     def __str__(self):
         return f"{self.name} ({self.key_prefix}...) for {self.user}"
+
+
+class LoginChallenge(models.Model):
+    """A one-time login code sent by email (two-factor authentication).
+
+    After the password is checked, the user must enter the 6-digit code from
+    their email. Only an HMAC of the code is stored. A challenge is valid for
+    settings.LOGIN_CODE_TTL_MINUTES, allows settings.LOGIN_CODE_MAX_ATTEMPTS
+    wrong codes, and can be used once. See printing/two_factor.py.
+    """
+
+    PURPOSE_WEB = "WEB"
+    PURPOSE_API = "API"
+    PURPOSE_CHOICES = [(PURPOSE_WEB, "Web login"), (PURPOSE_API, "API token")]
+
+    # Public identifier of the challenge (sent to API clients; random, unguessable).
+    public_id = models.CharField(max_length=64, unique=True)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="login_challenges")
+    purpose = models.CharField(max_length=3, choices=PURPOSE_CHOICES)
+    code_hash = models.CharField(max_length=64)
+    # The address the code was sent to: entering the code verifies it.
+    email = models.EmailField()
+    ip_address = models.CharField(max_length=64, blank=True, default="")
+    # API token name requested by the client (PURPOSE_API only).
+    token_name = models.CharField(max_length=100, blank=True, default="")
+    created_at = models.DateTimeField(default=timezone.now)
+    expires_at = models.DateTimeField()
+    failed_attempts = models.PositiveSmallIntegerField(default=0)
+    used_at = models.DateTimeField(null=True, blank=True)
+    cancelled_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.get_purpose_display()} code for {self.user} ({self.created_at:%Y-%m-%d %H:%M})"

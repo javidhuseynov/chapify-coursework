@@ -55,6 +55,7 @@ def issue_station_key(printer, actor, by=None):
         printer.station_last_seen_at = None
         printer.station_info = ""
         printer.reported_status = ""
+        printer.status_message = ""
         printer.printer_status = Printer.STATUS_OFFLINE
         printer.save()
         audit(
@@ -83,6 +84,7 @@ def disconnect_station(printer, actor):
         printer.paper_sheets = None
         printer.toner_percent = None
         printer.reported_status = ""
+        printer.status_message = ""
         printer.printer_status = Printer.STATUS_OFFLINE
         printer.save()
         audit(
@@ -123,6 +125,7 @@ def record_heartbeat(printer, status, message="", paper_sheets=None, toner_perce
             printer.station_info = station_info[:150]
 
         printer.reported_status = status
+        printer.status_message = (message or "")[:200] if status != Printer.STATUS_AVAILABLE else ""
 
         # While a job is printing the printer stays BUSY; the job result frees it.
         # A printer switched off in Chapify stays OFFLINE whatever the station reports.
