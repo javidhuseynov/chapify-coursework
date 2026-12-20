@@ -3,6 +3,7 @@
 import hashlib
 import hmac
 import json
+import re
 from datetime import timedelta
 from unittest import mock
 
@@ -189,7 +190,8 @@ class CheckoutPageTests(GatewayTestCase):
         response = self.pay(self.session_id, number=real_looking, cvc="987")
         self.assertEqual(response.status_code, 400)
         self.assertContains(response, "use one of the test card numbers", status_code=400)
-        page = response.content.decode()
+        # Leave out the random CSRF tokens, which can contain "987" by chance.
+        page = re.sub(r'value="[A-Za-z0-9]{40,}"', "", response.content.decode())
         self.assertNotIn("4111 1111", page)
         self.assertNotIn("987", page)
         self.assertFalse(Payment.objects.exists())

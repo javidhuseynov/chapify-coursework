@@ -5,6 +5,7 @@ Assumes: server on http://127.0.0.1:8000, `seed_demo --password Demo-pass-2026` 
 
 import email
 import re
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -33,6 +34,20 @@ def shoot(page, name, url=None):
     page.wait_for_load_state("networkidle")
     page.screenshot(path=str(OUT / f"{name}.png"), full_page=True)
     print("saved", name)
+
+
+def printers_report_ready():
+    """Stand in for the printer hub (not started here): switched-on printers report AVAILABLE.
+
+    Chapify takes no payment for a printer that is offline or reports a problem, and no
+    station is running yet in this part of the run. Queued jobs are printed later by the
+    real print station started in the workflow.
+    """
+    code = (
+        "from printing.models import Printer; "
+        "print(Printer.objects.filter(is_on=True, station_key_hash='').update(printer_status='AVAILABLE', reported_status='AVAILABLE'))"
+    )
+    subprocess.run([sys.executable, "manage.py", "shell", "-c", code], check=True, cwd=Path(__file__).resolve().parents[2])
 
 
 def login_code(since):
@@ -87,6 +102,7 @@ def run(browser, prefix, viewport):
         page.click("text=Switch all on")
         page.wait_for_load_state("networkidle")
         context.clear_cookies()
+        printers_report_ready()
 
     shoot(page, f"{prefix}01-login", "/login/")
     shoot(page, f"{prefix}02-register", "/register/")
