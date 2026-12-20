@@ -277,6 +277,7 @@ EMAIL_PORT = env_int("CHAPIFY_EMAIL_PORT", 587)
 EMAIL_HOST_USER = env_str("CHAPIFY_EMAIL_HOST_USER", "")
 EMAIL_HOST_PASSWORD = env_str("CHAPIFY_EMAIL_HOST_PASSWORD", "")
 EMAIL_USE_TLS = env_bool("CHAPIFY_EMAIL_USE_TLS", True)
+EMAIL_TIMEOUT = env_int("CHAPIFY_EMAIL_TIMEOUT", 15)  # seconds; a slow mail server must not hang the login
 DEFAULT_FROM_EMAIL = env_str("CHAPIFY_DEFAULT_FROM_EMAIL", "Chapify <no-reply@chapify.example>")
 
 
@@ -321,6 +322,19 @@ LOGIN_LOCKOUT_SECONDS = env_int("CHAPIFY_LOGIN_LOCKOUT_SECONDS", 15 * 60)
 LOGIN_CODE_TTL_MINUTES = env_int("CHAPIFY_LOGIN_CODE_TTL_MINUTES", 10)
 LOGIN_CODE_MAX_ATTEMPTS = 5
 LOGIN_CODES_PER_HOUR = env_int("CHAPIFY_LOGIN_CODES_PER_HOUR", 10)
+# Demonstration only: the seed_demo accounts have made-up email addresses, so
+# they may log in with this fixed 6-digit code instead of an emailed one. Empty
+# (the default) = off. Works only with DEBUG on and only for DEMO_ACCOUNTS;
+# Chapify refuses to start with it when DEBUG is off. Real accounts always get
+# a real emailed code.
+DEMO_LOGIN_CODE = env_str("CHAPIFY_DEMO_LOGIN_CODE", "").strip()
+DEMO_ACCOUNTS = [
+    name.strip()
+    for name in env_str("CHAPIFY_DEMO_ACCOUNTS", "demo_admin,demo_student,demo_student2,demo_worker").split(",")
+    if name.strip()
+]
+if DEMO_LOGIN_CODE and not (len(DEMO_LOGIN_CODE) == 6 and DEMO_LOGIN_CODE.isdigit()):
+    raise ImproperlyConfigured("CHAPIFY_DEMO_LOGIN_CODE must be exactly 6 digits (or empty to switch it off).")
 
 # Sessions end after 8 hours or when the browser is closed.
 SESSION_COOKIE_AGE = 8 * 60 * 60
@@ -329,7 +343,11 @@ X_FRAME_OPTIONS = "DENY"
 
 
 # Production safety. With DEBUG off, refuse to start with the public
-# development secrets from this file.
+# development secrets from this file, or with the demo login code.
+if not DEBUG and DEMO_LOGIN_CODE:
+    raise ImproperlyConfigured(
+        "CHAPIFY_DEMO_LOGIN_CODE is for the local demonstration only: remove it from .env when DEBUG is off."
+    )
 if not DEBUG:
     if SECRET_KEY.startswith("django-insecure") or (
         PAYMENT_GATEWAY == "chapify_pay"

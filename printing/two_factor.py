@@ -13,6 +13,9 @@ This applies to the website and to API tokens, so neither can bypass it.
 - Entering a code proves that the email address belongs to the user, so it
   also marks the address as verified (digital copies are emailed only to a
   verified address).
+- Demonstration only: the seed_demo accounts have made-up addresses. With
+  CHAPIFY_DEMO_LOGIN_CODE set (DEBUG on only), those accounts get no email and
+  log in with that fixed code instead; their address is not marked verified.
 """
 
 import hashlib
@@ -51,10 +54,21 @@ def _audit(event_type, description, user):
     AuditLog.objects.create(user=user, event_type=event_type, description=description)
 
 
+def uses_demo_code(user):
+    """True for a demo account while the local demo login code is switched on."""
+    return bool(
+        settings.DEMO_LOGIN_CODE
+        and settings.DEBUG
+        and user is not None
+        and user.username in settings.DEMO_ACCOUNTS
+    )
+
+
 def send_code(user, purpose, ip="unknown", token_name=""):
     """Create a challenge for ``user`` and email its code. Returns the challenge."""
     email = (user.email or "").strip()
-    if not email:
+    demo = uses_demo_code(user)
+    if not email and not demo:
         raise TwoFactorError(
             "This account has no email address, so the login code cannot be sent. "
             "Please ask an administrator to add one."
@@ -78,11 +92,20 @@ def send_code(user, purpose, ip="unknown", token_name=""):
             user=user,
             purpose=purpose,
             code_hash=_code_hash(public_id, code),
-            email=email,
+            email=email or "demo@invalid.example",
             ip_address=str(ip)[:64],
             token_name=token_name[:100],
             expires_at=now + timedelta(minutes=settings.LOGIN_CODE_TTL_MINUTES),
         )
+
+    if demo:
+        _audit(
+            AuditLog.EVENT_LOGIN_CODE_SENT,
+            f"Demo account {user.username}: no email sent, the demo login code is accepted "
+            f"(local demonstration, from {challenge.ip_address}).",
+            user,
+        )
+        return challenge
 
     try:
         _send_code_email(user, email, code, purpose, token_name)
@@ -142,7 +165,8 @@ def check_code(challenge, code, ip="unknown"):
         raise TwoFactorError("This account is not active.")
 
     code = "".join(str(code or "").split())  # allow "123 456"
-    if not hmac.compare_digest(_code_hash(challenge.public_id, code), challenge.code_hash):
+    demo = uses_demo_code(user) and hmac.compare_digest(code, settings.DEMO_LOGIN_CODE)
+    if not demo and not hmac.compare_digest(_code_hash(challenge.public_id, code), challenge.code_hash):
         LoginChallenge.objects.filter(pk=challenge.pk).update(failed_attempts=F("failed_attempts") + 1)
         challenge.refresh_from_db()
         register_failure(user.username, ip)
@@ -163,7 +187,11 @@ def check_code(challenge, code, ip="unknown"):
         raise TwoFactorError("This login code is no longer valid. Please log in again.")
 
     reset_failures(user.username, ip)
-    mark_email_verified(user, challenge.email, now)
+    if demo:
+        # A fixed code proves nothing about the mailbox: the address stays unverified.
+        _audit(AuditLog.EVENT_LOGIN_CODE_SENT, f"Demo account {user.username} logged in with the demo login code.", user)
+    else:
+        mark_email_verified(user, challenge.email, now)
     return user
 
 

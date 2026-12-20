@@ -153,7 +153,13 @@ emailed as a PDF, and joining an organisation needs a link sent by email. Withou
 no email leaves the computer: each one is saved as an `.eml` file in the `outbox` folder (open it
 with Outlook or Windows Mail, attachments included), and its text, for example the login code, is
 printed in the **Chapify server window**. For real emails set `CHAPIFY_EMAIL_HOST` and the other
-`CHAPIFY_EMAIL_*` values in `.env`.
+`CHAPIFY_EMAIL_*` values in `.env` (Gmail: `smtp.gmail.com`, port 587, TLS, your Gmail address and a
+Google *app password*).
+
+The `seed_demo` accounts have made-up addresses. For the local demonstration set
+`CHAPIFY_DEMO_LOGIN_CODE=<6 digits of your choice>` in `.env`: those accounts then receive no email
+and log in with that code. It works only with `DEBUG` on and only for `CHAPIFY_DEMO_ACCOUNTS`
+(Chapify refuses to start with it when `DEBUG` is off); every other account gets a real code.
 
 ---
 

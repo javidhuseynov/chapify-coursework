@@ -554,6 +554,7 @@ def login_verify(request):
             "email": two_factor.mask_email(challenge.email),
             "minutes": settings.LOGIN_CODE_TTL_MINUTES,
             "error": error,
+            "demo_account": two_factor.uses_demo_code(challenge.user),
         },
         status=400 if error else 200,
     )

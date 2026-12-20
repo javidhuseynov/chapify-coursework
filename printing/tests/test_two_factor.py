@@ -268,3 +268,48 @@ class OutboxEmailBackendTests(ChapifyTestCase):
         self.assertIn("Email to alice@example.com: Your scan", summary)
         self.assertIn("Attachments: scan.pdf", summary)
         self.assertNotIn("%PDF", summary)
+
+
+@override_settings(DEBUG=True, DEMO_LOGIN_CODE="246810", DEMO_ACCOUNTS=["demo_student"])
+class DemoLoginCodeTests(ChapifyTestCase):
+    """Local demonstration: demo accounts (made-up addresses) use a fixed code from .env."""
+
+    def setUp(self):
+        self.demo = User.objects.create_user("demo_student", "demo_student@stud.vu.lt", PASSWORD)
+        self.real = self.make_user()
+
+    def test_demo_account_gets_no_email_and_uses_the_demo_code(self):
+        self.client.post(reverse("login"), {"username": "demo_student", "password": PASSWORD})
+        self.assertEqual(mail.outbox, [])
+        self.assertContains(self.client.get(reverse("login_verify")), "demo account")
+        response = self.client.post(reverse("login_verify"), {"code": "246810"})
+        self.assertRedirects(response, reverse("home"), fetch_redirect_response=False)
+        self.assertFalse(Profile.objects.get(user=self.demo).email_is_verified())  # proves nothing about a mailbox
+
+    def test_demo_code_does_not_work_for_real_accounts(self):
+        self.client.post(reverse("login"), {"username": "alice", "password": PASSWORD})
+        self.assertEqual(len(mail.outbox), 1)  # a real code was emailed
+        self.assertEqual(self.client.post(reverse("login_verify"), {"code": "246810"}).status_code, 400)
+
+    def test_demo_code_needs_the_password_first_and_debug_on(self):
+        self.assertRedirects(
+            self.client.post(reverse("login_verify"), {"code": "246810"}), reverse("login"), fetch_redirect_response=False
+        )
+        with override_settings(DEBUG=False):
+            self.client.post(reverse("login"), {"username": "demo_student", "password": PASSWORD})
+            self.assertEqual(len(mail.outbox), 1)  # with DEBUG off it is an ordinary account
+            self.assertEqual(self.client.post(reverse("login_verify"), {"code": "246810"}).status_code, 400)
+
+    def test_api_token_for_a_demo_account(self):
+        first = self.client.post("/api/auth/token/", {"username": "demo_student", "password": PASSWORD})
+        self.assertEqual(first.status_code, 202)
+        self.assertIn("Demo account", first.json()["detail"])
+        second = self.client.post("/api/auth/token/verify/", {"challenge": first.json()["challenge"], "code": "246810"})
+        self.assertEqual(second.status_code, 201)
+
+
+class StaticAssetVersionTests(ChapifyTestCase):
+    def test_stylesheet_url_changes_with_its_content(self):
+        page = self.client.get(reverse("login")).content.decode()
+        self.assertRegex(page, r'href="/static/chapify/app\.css\?v=[0-9a-f]{10}"')
+        self.assertRegex(page, r'src="/static/chapify/app\.js\?v=[0-9a-f]{10}"')

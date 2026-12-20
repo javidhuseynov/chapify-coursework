@@ -117,7 +117,9 @@ def obtain_token(request):
         {
             "challenge": challenge.public_id,
             "detail": (
-                f"A login code was sent to {two_factor.mask_email(challenge.email)}. "
+                "Demo account: no email was sent; use the demo login code."
+                if two_factor.uses_demo_code(user)
+                else f"A login code was sent to {two_factor.mask_email(challenge.email)}. "
                 f"It is valid for {settings.LOGIN_CODE_TTL_MINUTES} minutes."
             ),
             "expires_at": challenge.expires_at,

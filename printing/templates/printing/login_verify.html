@@ -10,7 +10,11 @@
       <h2>Check your email</h2>
       {% include "printing/partials/messages.html" %}
       {% if error %}<div class="notice notice-error" role="alert">{{ error }}</div>{% endif %}
+      {% if demo_account %}
+      <p>This is a <strong>demo account</strong> with a made-up email address, so no email was sent. Enter the demo login code (<code>CHAPIFY_DEMO_LOGIN_CODE</code> in <code>.env</code>).</p>
+      {% else %}
       <p>We sent a 6-digit login code to <strong>{{ email }}</strong>. It is valid for {{ minutes }} minutes.</p>
+      {% endif %}
       <form method="post" novalidate>
         {% csrf_token %}
         <div class="field">
